@@ -16,6 +16,7 @@ node-agent/device_key.txt
 node-agent/node_name.txt
 node-agent/join_code.txt
 node-agent/sandbox_users.json
+node-agent/vm_credentials.json
 node-agent/cloudflared*
 node-agent/tools/*.exe
 backend/tests/load/loadtest.db

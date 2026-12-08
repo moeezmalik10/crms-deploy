@@ -1,5 +1,6 @@
 from flask import Flask, jsonify
 from flask_cors import CORS
+import json
 import psutil
 import socket
 import time
@@ -60,10 +61,6 @@ REGISTER_URL       = f"{BACKEND_BASE_URL}/register_node"
 HEARTBEAT_URL      = f"{BACKEND_BASE_URL}/agent/heartbeat"
 HEARTBEAT_INTERVAL = 30  # seconds
 
-# ---------- HOST (PHYSICAL MODE) ----------
-HOST_USERNAME = "lab_user"
-HOST_PASSWORD = "lab_123"
-
 # ---------- RESOURCE POOL ----------
 # Joining the pool, device key, sandboxed jobs/workspaces and pooled storage live in
 # pool_runtime.py. Requesters get a slice of this PC's resources, never its desktop.
@@ -87,7 +84,6 @@ VM_CONFIGS = {
     "windows_10": {
         "name":               "windows_10",
         "username":           "student",
-        "password":           "123",
         "rdp_port":           3389,
         "agent_server_path":  r"C:\VM_Project\agent_server.py",
         "http_port":          8000,
@@ -96,7 +92,6 @@ VM_CONFIGS = {
     "windows_10.2": {
         "name":               "windows_10.2",
         "username":           "student",
-        "password":           "123",
         "rdp_port":           3389,
         "agent_server_path":  r"C:\VM_Project\agent_server.py",
         "http_port":          8001,
@@ -123,6 +118,23 @@ TASK_VM_MAP = {
 
 # Default VM if task_name not found in TASK_VM_MAP
 DEFAULT_VM = "windows_10"
+
+# VM passwords are never written in this file. Each PC keeps its own in vm_credentials.json
+# (not committed, not part of the download) - see vm_credentials.example.json.
+VM_CREDENTIALS_FILE = os.path.join(_HERE, "vm_credentials.json")
+
+
+def load_vm_password(vm_name):
+    """This PC's password for one VM, or None if it has not been set."""
+    try:
+        with open(VM_CREDENTIALS_FILE, encoding="utf-8-sig") as f:   # -sig: Notepad may add a BOM
+            password = json.load(f).get(vm_name)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"[agent.py] Could not read vm_credentials.json: {type(e).__name__}")
+        return None
+    return password if isinstance(password, str) and password else None
 
 # =====================
 # RUNTIME STATE
@@ -336,8 +348,9 @@ def start_agent_server_on_vm(vm_ip, cfg):
 
     print(f"[agent.py] Starting agent_server.py on VM ({vm_ip})...")
 
+    quoted = password.replace("'", "''")
     ps = (
-        f"$pw  = ConvertTo-SecureString '{password}' -AsPlainText -Force; "
+        f"$pw  = ConvertTo-SecureString '{quoted}' -AsPlainText -Force; "
         f"$cred = New-Object PSCredential('{username}', $pw); "
         f"Invoke-Command -ComputerName {vm_ip} -Credential $cred "
         f"-ScriptBlock {{ Start-Process python "
@@ -425,6 +438,14 @@ def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2
             print(f"[agent.py] ERROR: VM '{vm_name}' not in VM_CONFIGS.")
             return
 
+        password = load_vm_password(vm_name)
+        if not password:
+            reason = f"No password for VM '{vm_name}' in vm_credentials.json on this PC"
+            print(f"[agent.py] ERROR: {reason}")
+            API.post(f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/error", json={"reason": reason}, timeout=10)
+            return
+        cfg = {**cfg, "password": password}
+
         print(f"[agent.py] Starting VM '{vm_name}' for task '{task_name}' (task_id: {task_id})")
 
         # 1. Boot the VM
@@ -508,8 +529,6 @@ def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2
             "pc_name":  NODE_NAME,
             "hostname": NODE_NAME,
             "ip":       get_ip(),
-            "username": HOST_USERNAME,
-            "password": HOST_PASSWORD,
         }
         API.post(ready_url, json=payload, timeout=10)
         print("[agent.py] Host PC info sent to backend")
