@@ -85,6 +85,17 @@ def _run_ddl(engine, sql, description, retries=1):
             print(f"WARNING: could not {description} (will retry next boot): {e}")
 
 
+def fail_leftover_ml_tasks(db):
+    """Federated learning was removed. Close any of its unfinished tasks, so that no agent is
+    handed one as an ordinary session and no parent job stays "running" for ever."""
+    _run_ddl(db.engine,
+             "UPDATE task_request SET status = 'failed', "
+             "message = 'Federated learning was removed from CRMS' "
+             "WHERE task_type IN ('ml_task', 'ml_job_parent') "
+             "AND status IN ('pending', 'allocated', 'starting', 'running')",
+             "close unfinished federated learning tasks")
+
+
 def run_startup_migrations(db):
     engine = db.engine
     if engine.dialect.name != "postgresql":

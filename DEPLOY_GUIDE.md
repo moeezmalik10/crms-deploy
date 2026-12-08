@@ -13,9 +13,9 @@ This package is your project, ready to deploy:
                     Backend (Render)     IDS (Render)
                                │              │
                                ▼              ▼
-                        Supabase (database + dataset storage)
+                        Supabase (database)
                                ▲
-      Node agents: your PC + a second real PC (heartbeats, sessions, ML jobs)
+      Node agents: your PC + a second real PC (heartbeats, sessions, batch jobs)
 ```
 
 **Three rules before you start:**
@@ -68,7 +68,7 @@ crms-deploy\
   frontend\            <- React website         (Vercel)
   node-agent\          <- copy to every PC in the pool
   database\supabase_setup.sql
-  tools\CHECK_DEPLOY.bat, deploy_config.ps1, sample_ml_dataset.csv
+  tools\CHECK_DEPLOY.bat, deploy_config.ps1
   DEPLOY_GUIDE.md      <- this guide
 ```
 
@@ -230,14 +230,12 @@ If a PC doesn't have room, the request **waits in the queue** and starts by itse
 
 ## Step 9 – Pooled batch job across both PCs
 
-1. As a student → **ML task Request** → upload `tools\sample_ml_dataset.csv` (its last column is the label) → **Logistic Regression**, **IID** split → submit.
-2. Open **ML task Results**.
+1. Run `setup_sandbox.bat` once in the agent folder on both PCs (see `POOL_GUIDE.md`).
+2. As a student → **Run a Job** → upload a Python program and a CSV data file → **Split across devices** = 2 parts → **Run on the pool**.
 
 ✅ **Check:**
-- `2/2 nodes finished`: the dataset was split between the two PCs.
-- Accuracy is about 85%, and **Download Model** works.
-
-**If the upload fails,** open Supabase → **Storage** and make sure a bucket called `datasets` exists. `supabase_setup.sql` creates it.
+- **My jobs** shows each part running on a different PC.
+- **Download merged results** works when both parts finish.
 
 ---
 
@@ -256,7 +254,6 @@ If a PC doesn't have room, the request **waits in the queue** and starts by itse
 | Part | Change | Why |
 |---|---|---|
 | backend | `psycopg2-binary>=2.9.10`, `SQLAlchemy<2.1`; Python 3.12; one gunicorn worker; old `runtime.txt` removed | The same install fixes you needed on your PC, and the scheduler runs once |
-| backend | One line in `ml_orchestrator.py`: `db.session.flush()` before logging each ML chunk | Bug fix: without it, ML jobs crash on a newly created database |
 | ids | Supabase address and key read from Render settings instead of the code; Gmail login removed (optional `SMTP_EMAIL` and `SMTP_APP_PASSWORD` settings); runs without the model if it can't be downloaded; `/health` route; `requirements.txt` re-saved as UTF-8 | No keys in GitHub, no use of the old group member's email, and the service can start on a small free server |
 | frontend | Server addresses and the Supabase anon key read from Vercel settings (`src/config.js`, `src/supabaseClient.js`) | No hard-coded old servers or keys |
 | node-agent | Backend address read from `backend_url.txt`; `setup_agent.bat`, `start_agent.bat`, `requirements.txt` | Point any PC at the backend without editing code |

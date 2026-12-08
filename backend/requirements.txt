@@ -8,9 +8,6 @@ flask-jwt-extended
 werkzeug
 requests
 Flask-APScheduler==1.13.1
-pandas
-supabase==2.10.0
-httpx==0.27.0
 SQLAlchemy<2.1
 cryptography>=43
 pytest

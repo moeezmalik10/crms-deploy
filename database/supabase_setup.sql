@@ -1,7 +1,7 @@
 -- =====================================================================
 -- CRMS database setup for YOUR OWN Supabase project
 -- Recreates the original HRL CRM tables exactly, plus the two IDS tables,
--- the "datasets" storage bucket and the two starter accounts.
+-- the two starter accounts.
 -- HOW TO RUN: Supabase Dashboard -> SQL Editor -> New query -> paste -> Run.
 -- Safe to run again (it never deletes data; it resets the two starter passwords).
 -- =====================================================================
@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS public.task_request (
   CONSTRAINT task_request_user_id_fkey FOREIGN KEY (user_id) REFERENCES public."user" (id)
 );
 
--- task_id must allow NULL (as in the original database), otherwise every ML job fails
+-- task_id must allow NULL (as in the original database), as some events have no task
 CREATE TABLE IF NOT EXISTS public.task_execution_log (
   id serial NOT NULL,
   task_id integer NULL,
@@ -142,10 +142,6 @@ ALTER TABLE public.ml_results         ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.intrusion_logs     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.blacklisted_ips    ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Dashboard can read intrusion logs" ON public.intrusion_logs;
-
--- Storage bucket for ML datasets (public, as in the original project)
-INSERT INTO storage.buckets (id, name, public) VALUES ('datasets', 'datasets', true)
-ON CONFLICT (id) DO NOTHING;
 
 -- Starter accounts: admin@uog.edu.pk / Admin@12345   and   student1@uog.edu.pk / Student@12345
 -- Created only if they don't exist yet. Re-running this script later (e.g. to pick up the

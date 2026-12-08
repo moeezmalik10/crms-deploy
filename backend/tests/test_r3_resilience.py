@@ -2,7 +2,7 @@
 picks up its unit and only that small piece is repeated"). Covers the bug fixed this session:
 a job already RUNNING on a node that drops used to be marked permanently failed, like a
 session - it's now requeued like any other job-mode task, since the whole unit safely reruns
-from scratch wherever it lands next. Physical/remote sessions and ML federated rounds are
+from scratch wherever it lands next. Physical/remote sessions are
 still failed outright - they're stateful and can't be silently resumed elsewhere.
 """
 from datetime import datetime, timedelta, timezone

@@ -67,28 +67,6 @@ export default function StudentSideBar() {
 
 
 
-                  {/* ================================ML task reques======== */}
-                <NavLink
-                 onClick={() => setIsOpen(false)}
-                  className={({ isActive }) => ` p-3 rounded-lg tracking-wider text-start w-full transition-all duration-300
-                ${isActive ? " bg-[#b3b3b3ee] text-black font-bold" : "text-white bg-[#212121]"}
-                `}
-                to={"mltaskrequest"}
-                >
-                  ML task Request
-                </NavLink>
-                  {/* ================================ML task result======== */}
-                <NavLink
-                 onClick={() => setIsOpen(false)}
-                  className={({ isActive }) => ` p-3 rounded-lg tracking-wider text-start w-full transition-all duration-300
-                ${isActive ? " bg-[#b3b3b3ee] text-black font-bold" : "text-white bg-[#212121]"}
-                `}
-                to={"mltaskresults"}
-                >
-                  ML task Results
-                </NavLink>
-
-
                 {/* ================================resource pool======== */}
                 <NavLink
                  onClick={() => setIsOpen(false)}

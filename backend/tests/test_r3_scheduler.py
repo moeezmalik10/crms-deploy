@@ -1,6 +1,6 @@
 """Priority + admission control + the fairness-penalty fix.
 
-NOTE on scope: allocate_task()/_storage_targets()/spawn_distributed_ml() all take a row lock
+NOTE on scope: allocate_task()/_storage_targets() all take a row lock
 (with_for_update) on the Node rows they choose among, so two concurrent allocators can't both
 believe the same free capacity is available. SQLite has no row-level locking, so that
 concurrency guarantee is NOT exercised by these tests - only the single-request behavior is.

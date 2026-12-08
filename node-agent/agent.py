@@ -5,8 +5,6 @@ import socket
 import time
 import requests
 import threading
-import pandas as pd
-from io import StringIO
 from datetime import datetime, timezone
 import subprocess
 import sys
@@ -132,7 +130,6 @@ DEFAULT_VM = "windows_10"
 # =====================
 _state_lock = threading.Lock()
 _active_vms = {}  # { "windows_10": {"ip": "x.x.x.x", "proc": <http_proc>} }
-_active_ml_tasks = set()  # tracks running ML task_ids to prevent duplicate runs
 
 
 # =====================
@@ -403,184 +400,11 @@ def notify_backend_stop(task_id):
 # TASK HANDLER
 # =====================
 # =====================
-# ML TASK HANDLER
-# =====================
-def run_ml_task_subprocess(task_id, chunk_id, model_type, validation_type, dataset_url, start_row=0, end_row=100, fed_round=1, global_weights=None, global_intercept=None):
-    # Prevent duplicate runs of the same task
-    task_key = f"{task_id}_chunk{chunk_id}"
-    if task_key in _active_ml_tasks:
-        print(f"[agent.py] Task {task_key} already running — skipping duplicate")
-        return
-    _active_ml_tasks.add(task_key)
-    print(f"[agent.py] Starting ML Runner for task {task_id} (Round {fed_round})")
-    try:
-        # =========================
-        # FIX B: DOWNLOAD ONLY ASSIGNED ROWS (NO FULL FILE IN RAM)
-        # Uses pandas skiprows/nrows to avoid loading entire dataset.
-        # Supports large files (500MB+) without memory issues.
-        # =========================
-        print(f"[agent.py] Downloading dataset (rows {start_row}→{end_row} only)...")
-
-        # Row 0 is the header — skiprows skips rows AFTER header
-        # nrows limits how many rows to read after skip
-        response = requests.get(dataset_url, timeout=60)
-        response.raise_for_status()
-        csv_stream = StringIO(response.text)
-        df = pd.read_csv(
-            csv_stream,
-            skiprows=range(1, start_row + 1),   # skip rows before our chunk
-            nrows=(end_row - start_row)           # only read our assigned rows
-        )
-        print(f"[agent.py] Loaded {len(df)} rows (chunk {start_row}→{end_row})")
-        # =========================
-        # PASS DATA TO ML RUNNER
-        # =========================
-        import tempfile
-        tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False)
-        tmp.write(df.to_json())
-        tmp.close()
-        tmp_path = tmp.name
-
-        # Write federated weights to a separate temp file for ml_runner
-        import json as _json
-        fed_tmp = tempfile.NamedTemporaryFile(mode="w", suffix="_fed.json", delete=False)
-        _json.dump({
-            "round":            fed_round,
-            "global_weights":   global_weights,
-            "global_intercept": global_intercept
-        }, fed_tmp)
-        fed_tmp.close()
-        fed_tmp_path = fed_tmp.name
-
-        ml_runner_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ml_runner.py")
-        proc = subprocess.run(
-            [
-                sys.executable,
-                ml_runner_path,
-                str(task_id),
-                str(model_type),
-                str(validation_type),
-                str(start_row),
-                str(end_row),
-                tmp_path,
-                fed_tmp_path   # argv[7] — federated params
-            ],
-            text=True,
-            capture_output=True
-        )
-        os.unlink(fed_tmp_path)
-        os.unlink(tmp_path)
-
-        # Log ml_runner stderr (its debug prints)
-        if proc.stderr.strip():
-            for line in proc.stderr.strip().splitlines():
-                print(f"[ml_runner] {line}")
-
-        # Check ml_runner did not crash
-        if proc.returncode != 0 or not proc.stdout.strip():
-            print(f"[agent.py] ML Runner crashed. Exit code: {proc.returncode}")
-            print(f"[agent.py] stderr: {proc.stderr}")
-            return
-
-        # =========================
-        # PARSE AND SEND RESULT TO BACKEND
-        # =========================
-        import json
-        ml_result = json.loads(proc.stdout.strip())
-
-        # Sanitize weights — convert numpy arrays to plain Python lists
-        def to_list(val):
-            if val is None:
-                return None
-            if hasattr(val, "tolist"):
-                return val.tolist()
-            if isinstance(val, list):
-                return [[float(x) for x in row] if isinstance(row, list) else float(row) for row in val]
-            return val
-
-        raw_weights   = ml_result.get("weights")
-        raw_intercept = ml_result.get("intercept")
-
-        result_payload = {
-            "task_id":      str(task_id),
-            "chunk_id":     chunk_id,
-            "node_id":      NODE_NAME,
-            "model_type":   model_type,
-            "status":       ml_result.get("status", "completed"),
-            "metrics":      ml_result.get("metrics", {}),
-            "explanation":  ml_result.get("explanation", {}),
-            "weights":      to_list(raw_weights),      # for FedAvg aggregation
-            "intercept":    to_list(raw_intercept),    # for FedAvg aggregation
-            "round":        fed_round,
-        }
-        # =========================
-        # SAVE RESULT LOCALLY
-        # =========================
-        BASE_DIR   = r"C:\node-agent"
-        OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
-        file_path = os.path.join(OUTPUT_DIR, f"result_{task_id}_chunk{chunk_id}.json")
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(result_payload, f, indent=4)
-        print(f"[agent.py] Result saved → {file_path}")
-        # =========================
-        # SEND TO BACKEND
-        # =========================
-        result_url = f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/result"
-        res = API.post(result_url, json=result_payload, timeout=30)
-        print(f"[agent.py] Result sent to backend → HTTP {res.status_code}")
-    except Exception as e:
-        import traceback
-        print(f"[agent.py] ML Runner failed: {e}")
-        print(f"[agent.py] Traceback: {traceback.format_exc()}")
-    finally:
-        _active_ml_tasks.discard(task_key)
-
-
-# =====================
 # MAIN TASK HANDLER
 # =====================
-def start_vm_for_task(task_id, duration, mode, task_name=None, chunk_id=1, dataset_url=None, model_type="decision_tree", validation_type="none", start_row=0, end_row=100, fed_round=1, global_weights=None, global_intercept=None, cores=1, ram_mb=2048, disk_mb=3072):
+def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2048, disk_mb=3072):
 
     ready_url = f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/ready"
-
-    # =========================
-    # ML TASK DETECTION (ADDED SAFELY)
-    # =========================
-    ML_TASK_TYPES = {"ml_task", "ml_training", "ml_job_child"}
-    is_ml_task = (task_name and task_name.lower() in ML_TASK_TYPES) or (dataset_url and dataset_url != "None")
-    if is_ml_task:
-        print(f"[agent.py] ML Task detected: {task_id}")
-        print(f"[agent.py] Assigned rows: {start_row} → {end_row}")
-
-        # Guard: backend must send a valid dataset_url
-        if not dataset_url or dataset_url == "None":
-            print(f"[agent.py] ERROR: Backend did not send a valid dataset_url for task {task_id}. Got: {dataset_url}")
-            print(f"[agent.py] Tell your backend to include 'dataset_url' in the poll response.")
-            return
-
-        try:
-            API.post(ready_url, json={"status": "ml_started", "pc_name": NODE_NAME}, timeout=10)
-            print("[agent.py] Backend notified: ML task started")
-        except Exception as e:
-            print(f"[agent.py] Failed to notify backend: {e}")
-
-        # =========================
-        # FIX A: RUN ML IN DEDICATED THREAD
-        # Prevents heartbeat_loop from being starved during heavy CPU training.
-        # The polling thread returns immediately; ML runs independently.
-        # =========================
-        ml_thread = threading.Thread(
-            target=run_ml_task_subprocess,
-            args=(task_id, chunk_id, model_type, validation_type, dataset_url, start_row, end_row, fed_round, global_weights, global_intercept),
-            daemon=True,
-            name=f"ml_task_{task_id}"
-        )
-        ml_thread.start()
-        print(f"[agent.py] ML thread started: {ml_thread.name}")
-
-        return  # IMPORTANT: prevent VM execution
-
 
     # ======================================================
     # REMOTE MODE
@@ -724,15 +548,6 @@ def command_polling_loop():
                         "duration":         data.get("duration", 60),
                         "mode":             data.get("mode", "remote"),
                         "task_name":        data.get("task_type", None),
-                        "chunk_id":         data.get("chunk_id", 1),
-                        "dataset_url":      data.get("dataset_url", None),
-                        "model_type":       data.get("model_type", "decision_tree"),
-                        "validation_type":  data.get("validation_type", "none"),
-                        "start_row":        data.get("start_row", 0),
-                        "end_row":          data.get("end_row", 100),
-                        "fed_round":        data.get("round", 1),
-                        "global_weights":   data.get("global_weights", None),
-                        "global_intercept": data.get("global_intercept", None),
                         "cores":            data.get("cores", 1),
                         "ram_mb":           data.get("ram_mb", 2048),
                         "disk_mb":          data.get("disk_mb", 3072),

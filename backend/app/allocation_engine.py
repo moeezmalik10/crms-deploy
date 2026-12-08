@@ -21,7 +21,7 @@ WORKSPACE_DISK_MB = 3072
 
 # Scheduling priority: lower runs first when the pool is contended. Interactive sessions
 # (a student sitting at a VM/dev environment right now) outrank batch work (pool jobs,
-# split jobs, ML training) that nobody is waiting in front of a screen for.
+# split jobs) that nobody is waiting in front of a screen for.
 PRIORITY_INTERACTIVE = 10
 PRIORITY_BATCH = 50
 
@@ -182,8 +182,7 @@ def _consolidate(task, nodes, usage_map, active_tasks, profile):
 
 def lock_online_nodes():
     """Online, recently-heard-from nodes, locked for the rest of this transaction. Every path
-    that decides where resource-pool work lands - compute tasks here, ML chunks in
-    spawn_distributed_ml, storage placement in _storage_targets - must lock its candidate
+    that decides where resource-pool work lands - compute tasks here, storage placement in _storage_targets - must lock its candidate
     nodes, or two concurrent allocators can each believe the same free capacity is available
     and both commit to using it (over-allocation). Concurrent callers block on these rows
     instead of using SKIP LOCKED, so one allocator waiting never sees an empty candidate set
@@ -607,7 +606,7 @@ def release_node_tasks(node, reason):
     the queue so another PC / device can take them. Pool-job work (mode == "job") is stateless
     and restartable - the whole unit reruns from scratch wherever it lands next - so it
     requeues even if it was already "running" here: only that interrupted unit repeats, per
-    the proposal's lease-based recovery. Physical/remote sessions and ML federated rounds are
+    the proposal's lease-based recovery. Physical/remote sessions are
     stateful and can't be silently resumed on another device, so those still fail outright.
 
     This can falsely trigger on a node that's actually still fine (a dropped heartbeat, not a
@@ -621,8 +620,7 @@ def release_node_tasks(node, reason):
         TaskRequest.status.in_(["allocated", "starting", "running"])
     ).all()
     for t in tasks:
-        is_ml = "ml" in (t.task_type or "")
-        resumable = not is_ml and (t.mode == "job" or t.status in ("allocated", "starting"))
+        resumable = t.mode == "job" or t.status in ("allocated", "starting")
         if resumable:
             log_event(t.id, node.id, "pending", f"Re-queued: {reason} ({node.name})")
             t.status = "pending"
@@ -641,14 +639,5 @@ def release_node_tasks(node, reason):
             t.message = f"Failed: {reason} ({node.name})"
             log_event(t.id, node.id, "failed", t.message)
             failed += 1
-            # A federated-learning round can never finish without this chunk, so the
-            # parent job must not be left waiting forever for a "completed" that will
-            # never come - fail it now instead of hanging in "running" indefinitely.
-            if is_ml and t.parent_task_id:
-                parent = TaskRequest.query.get(t.parent_task_id)
-                if parent and parent.status not in ("completed", "failed"):
-                    parent.status = "failed"
-                    parent.message = f"Failed: child task {t.id} lost its device ({reason})"
-                    log_event(parent.id, None, "failed", parent.message)
     refresh_ledger([node.id])
     return requeued, failed

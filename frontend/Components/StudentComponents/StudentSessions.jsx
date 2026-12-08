@@ -1,6 +1,5 @@
 import { API_BASE } from "../../src/config";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router";
 
 
 function getRemainingSeconds(startTime, duration) {
@@ -19,7 +18,6 @@ export default function StudentSessions() {
 
   const username = localStorage.getItem("username");
   const userId = Number(localStorage.getItem("user_id"));
-  const navigate = useNavigate();
 
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -274,19 +272,6 @@ export default function StudentSessions() {
           {new Date(s.completed_at).toLocaleString()}
         </p>
       )}
-
-      {/* ML RESULTS */}
-      {s.task_type === "ml_job_parent" &&
-        s.status === "completed" && (
-          <button
-            onClick={() =>
-              navigate(`/studentpage/mltaskresults/${s.id}`)
-            }
-            className="mt-3 px-4 py-2 w-[80%] bg-blue-600 hover:bg-blue-700 text-white rounded-md"
-          >
-            View Results
-          </button>
-        )}
 
       {/* DELETE */}
       <button

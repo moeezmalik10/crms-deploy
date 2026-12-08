@@ -1,4 +1,3 @@
-import json
 from flask import Blueprint, request, jsonify, g
 from datetime import datetime, timezone, timedelta
 from app import db
@@ -163,7 +162,7 @@ def agent_leave():
 @agent_bp.route("/agent/tasks/poll/<pc_name>", methods=["GET"])
 @agent_auth("pc_name")
 def poll_tasks(pc_name):
-    # Unified Polling: Sends ML data if needed, otherwise standard VM data
+    # Unified Polling: job data for pool jobs, otherwise session data
     task = TaskRequest.query.filter(
         TaskRequest.assigned_pc == pc_name,
         TaskRequest.status == "allocated"
@@ -194,46 +193,22 @@ def poll_tasks(pc_name):
             "part": (task.chunk_id or 1) if task.parent_task_id else 1,
             "parts": _parts_of(task),
         }), 200
-   
-    if "ml" in task.task_type:
-        # 1. Parse the Federated metadata from the database
-        try:
-            fed_data = json.loads(task.message) if task.message else {}
-        except (json.JSONDecodeError, TypeError):
-            fed_data = {}
-        
-        # 2. Return the command with Global Parameters
-        return jsonify({
-            "command": "start",
-            "task_id": task.id,
-            "task_type": "ml_task",
-            "dataset_url": task.dataset_url,
-            "model_type": task.model_type,
-            "validation_type": task.validation_type,
-            "chunk_id": task.chunk_id,
-            "start_row": task.start_row,
-            "end_row": task.end_row,
-            # FEDERATED LEARNING PARAMS:
-            "round": fed_data.get("round", 1),
-            "global_weights": fed_data.get("weights"),   # None in Round 1
-            "global_intercept": fed_data.get("intercept") # None in Round 1
-        }), 200
-    else:
-        return jsonify({
-            "command": "start",
-            "task_id": task.id,
-            "task_type": task.task_type,
-            "mode": task.mode,
-            "duration": task.duration_minutes,
-            "cores": task.required_cpu or 1,
-            "ram_mb": task.required_ram_mb or 2048,
-            "disk_mb": task.required_disk_mb or 3072,
-        }), 200
+
+    return jsonify({
+        "command": "start",
+        "task_id": task.id,
+        "task_type": task.task_type,
+        "mode": task.mode,
+        "duration": task.duration_minutes,
+        "cores": task.required_cpu or 1,
+        "ram_mb": task.required_ram_mb or 2048,
+        "disk_mb": task.required_disk_mb or 3072,
+    }), 200
 
 @agent_bp.route("/agent/tasks/<int:task_id>/ready", methods=["POST"])
 @agent_auth()
 def task_ready(task_id):
-    #Transition task to running and set expiry (unlimited for ML)
+    #Transition task to running and set expiry
     data = request.get_json()
     task = TaskRequest.query.get_or_404(task_id)
     if not task_belongs_to_caller(task):
@@ -242,7 +217,7 @@ def task_ready(task_id):
     task.status = "running"
     task.start_time = datetime.now(timezone.utc)
     
-   # If duration exists, set expiry. If not (ML), it stays None (Unlimited).
+   # If duration exists, set expiry. If not, it stays None (Unlimited).
     if task.duration_minutes:
         task.expiry_time = task.start_time + timedelta(minutes=task.duration_minutes)
     else:

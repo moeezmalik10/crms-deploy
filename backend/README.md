@@ -1,18 +1,17 @@
 # HRL-CRMS Backend
 
-A Flask-based REST API for a distributed computing platform, designed as a project for educational environments. Enables students to request and execute resource-intensive tasks (e.g., dev software, simulations, ML training) on remote agent nodes.
+A Flask-based REST API for a distributed computing platform, designed as a project for educational environments. Enables students to request and execute resource-intensive tasks (e.g., dev software, simulations) on remote agent nodes.
 
 ## Features
 - JWT authentication with role-based access.
 - Intelligent task allocation with resource monitoring.
-- Distributed ML training and result aggregation.
+- Batch jobs split across several devices.
 - Supabase integration for database and storage.
 
 ## Tech Stack
 - **Framework**: Flask
 - **Database**: PostgreSQL (Supabase) via SQLAlchemy
 - **Auth**: JWT
-- **ML**: Pandas
 - **Deployment**: Gunicorn, Render
 
 ## Installation

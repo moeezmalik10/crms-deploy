@@ -13,8 +13,6 @@ import StudentProfile from "../Components/StudentComponents/StudentProfile"
 import StudentSessionLink from "../Components/StudentComponents/StudentSessionLink"
 import StudentSessions from "../Components/StudentComponents/StudentSessions"
 import NewRequests from "../Components/StudentComponents/NewRequest"
-import MLTask from "../Components/StudentComponents/MLTask"
-import MLResults from "../Components/StudentComponents/MLResults"
 import ShareDevice from "../Components/StudentComponents/ShareDevice"
 import PoolDashboard from "../Components/Pool/PoolDashboard"
 import Contribute from "../Components/Pool/Contribute"
@@ -41,14 +39,11 @@ const Routes = createBrowserRouter([
         {path:"newrequest" , Component: NewRequests, },
         {path:"studentsessionlink" , Component: StudentSessionLink, },
         {path:"studentsessions" , Component: StudentSessions, },
-        {path:"mltaskrequest" , Component: MLTask, },
-   { path:"mltaskresults", Component: MLResults },
         {path:"sharedevice" , Component: ShareDevice, },
         {path:"pool" , Component: PoolDashboard, },
         {path:"contribute" , Component: Contribute, },
         {path:"jobs" , Component: Jobs, },
         {path:"storage" , Component: Storage, },
-                { path:"mltaskresults/:jobId" , Component: MLResults }
 
     ]
 },

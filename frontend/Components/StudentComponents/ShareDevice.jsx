@@ -122,7 +122,7 @@ export default function ShareDevice() {
       const cmd = r.data || {};
       if (cmd.command !== "start" || handled.current.has(cmd.task_id)) return;
       handled.current.add(cmd.task_id);
-      if (cmd.task_type === "ml_task" || cmd.mode !== "physical") {
+      if (cmd.mode !== "physical") {
         await call("POST", `/agent/tasks/${cmd.task_id}/error`, { reason: "browser node accepts physical sessions only" });
         say(`Task ${cmd.task_id} declined (only physical sessions run here)`);
         return;
@@ -271,7 +271,7 @@ export default function ShareDevice() {
 
         <p className="text-xs text-[#777]">
           A browser cannot read live RAM or CPU use, so this node reports the RAM you offer and an estimated CPU load.
-          It accepts physical sessions only; ML jobs run on lab PCs with the Python agent.
+          It accepts physical sessions only; batch jobs run on lab PCs with the Python agent.
         </p>
       </div>
     </div>

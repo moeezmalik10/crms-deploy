@@ -61,7 +61,6 @@ def create_app():
     from app.admin_routes import admin_bp
     from app.student_routes import student_bp
     from app.agent_routes import agent_bp
-    from app.ml_routes import ml_bp
     from app.pool_routes import pool_bp
     from app.pool_agent_routes import pool_agent_bp
 
@@ -70,7 +69,6 @@ def create_app():
     app.register_blueprint(admin_bp)
     app.register_blueprint(student_bp)
     app.register_blueprint(agent_bp)
-    app.register_blueprint(ml_bp)
     app.register_blueprint(pool_bp)
     app.register_blueprint(pool_agent_bp)
     
@@ -78,7 +76,8 @@ def create_app():
     with app.app_context():
         from app import tasks
         db.create_all()
-        from app.migrations import run_startup_migrations
+        from app.migrations import run_startup_migrations, fail_leftover_ml_tasks
         run_startup_migrations(db)
+        fail_leftover_ml_tasks(db)
         
     return app

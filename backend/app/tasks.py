@@ -70,8 +70,6 @@ def cleanup_system():
             db.or_(TaskRequest.allocated_at.is_(None), TaskRequest.allocated_at < stale_limit)
         ).all()
         for task in stale:
-            if "ml" in (task.task_type or ""):
-                continue
             was = task.status
             task.status = "pending"
             task.assigned_node_id = None   # let the queue place it on any node again
@@ -93,8 +91,8 @@ def cleanup_system():
         
         running_tasks = TaskRequest.query.filter_by(status="running").all()
         for t in running_tasks:
-            # If there is no expiry_time (ML tasks), skip the time-out check entirely
-            if t.task_type in ["ml_task", "ml_job_parent"] or t.expiry_time is None:
+            # If there is no expiry_time, skip the time-out check entirely
+            if t.expiry_time is None:
                 continue
             if t.mode == "job":
                 # The agent stops a job at its time limit and reports; this is the safety net
