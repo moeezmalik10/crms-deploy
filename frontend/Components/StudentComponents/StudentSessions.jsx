@@ -230,19 +230,20 @@ export default function StudentSessions() {
                 <b>Password:</b> {s.vm_password}
               </p>
 
-              {s.link && (
-                <a
-                  href={
-                    s.link.startsWith("http")
-                      ? s.link
-                      : `http://${s.link}`
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
+              {s.has_link && (
+                <button
+                  onClick={async () => {
+                    const res = await fetch(`${API_BASE}/tasks/${s.id}/open`, {
+                      headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) { alert(data.error || "Could not open the session"); return; }
+                    window.open(data.link.startsWith("http") ? data.link : `http://${data.link}`, "_blank", "noopener,noreferrer");
+                  }}
                   className="mt-3 mb-3 px-4 py-2 w-[80%] bg-blue-600 hover:bg-blue-700 text-white rounded-md text-center"
                 >
                   Connect Now
-                </a>
+                </button>
               )}
 
             </>

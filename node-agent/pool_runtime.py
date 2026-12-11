@@ -325,6 +325,10 @@ def prepare_images():
             r = _docker(["pull", img], timeout=3600)
             log(f"image {img}: {'ready' if r.returncode == 0 else 'FAILED ' + r.stderr.strip()[:200]}")
     ensure_workspace_image()
+    try:
+        _cloudflared()   # download the tunnel program now, not during a student's first session
+    except Exception as e:
+        log(f"could not download cloudflared yet: {e}")
 
 
 def ensure_workspace_image():
@@ -745,7 +749,8 @@ def start_workspace(task_id, minutes, cores, ram_mb, disk_mb):
         return report_error(task_id, f"workspace failed: {e}")
     with _lock:
         _workspaces[task_id] = {"container": name, "tunnel": tunnel, "dir": home, "disk_mb": disk_mb,
-                                "ends": time.time() + minutes * 60}
+                                "ends": time.time() + minutes * 60, "port": port,
+                                "started": time.time()}
     _post(f"/agent/tasks/{task_id}/ready", timeout=30, json={
         "mode": "remote", "link": url, "username": "workspace", "password": pw, "hostname": NODE_NAME,
         "ssh_port": ssh_port if has_ssh else None})
@@ -766,7 +771,8 @@ def stop_workspace(task_id, reason, notify):
     log(f"workspace {task_id}: removed ({reason})")
     if notify == "stop":
         try:
-            _post(f"/agent/tasks/{task_id}/stop", json={"task_id": task_id, "pc_name": NODE_NAME}, timeout=20)
+            _post(f"/agent/tasks/{task_id}/stop",
+                  json={"task_id": task_id, "pc_name": NODE_NAME, "reason": reason[:150]}, timeout=20)
         except Exception:
             pass
     elif notify == "error":
@@ -782,6 +788,37 @@ def _container_rw_mb(name):
     return float(m.group(1)) * mult
 
 
+IDLE_MINUTES = float(os.environ.get("CRMS_IDLE_MINUTES", "30"))   # 0 turns idle closing off
+
+
+def workspace_idle_minutes(ws):
+    """Minutes since anyone was connected to the workspace, or None if that cannot be told.
+    code-server's /healthz reports "alive" while a browser is connected and the time of its last
+    heartbeat; before anyone ever connects that time is 0, so the session start is used."""
+    try:
+        r = requests.get(f"http://127.0.0.1:{ws['port']}/healthz", timeout=5)
+        data = r.json()
+        if data.get("status") == "alive":
+            return 0.0
+        last = max(float(data.get("lastHeartbeat") or 0) / 1000, ws["started"])
+        return (time.time() - last) / 60
+    except Exception:
+        return None   # cannot tell: treat the session as in use
+
+
+def _reopen_tunnel(task_id, ws):
+    """The cloudflared process ended: open a new tunnel and tell the server the new address."""
+    try:
+        proc, url = _open_tunnel(ws["port"])
+    except Exception as e:
+        log(f"workspace {task_id}: could not reopen the tunnel: {e}")
+        return False
+    ws["tunnel"] = proc
+    _post(f"/agent/tasks/{task_id}/ready", timeout=30, json={"mode": "remote", "link": url, "pc_name": NODE_NAME})
+    log(f"workspace {task_id}: tunnel reopened at {url}")
+    return True
+
+
 def workspace_watch_loop():
     while True:
         time.sleep(15)
@@ -794,6 +831,12 @@ def workspace_watch_loop():
             st = task_status(task_id)
             if st and st not in ("running", "starting", "allocated"):
                 stop_workspace(task_id, f"session {st} on the website", None)
+                continue
+            if ws["tunnel"].poll() is not None and not _reopen_tunnel(task_id, ws):
+                continue
+            idle = workspace_idle_minutes(ws) if IDLE_MINUTES > 0 else None
+            if idle is not None and idle >= IDLE_MINUTES:
+                stop_workspace(task_id, f"closed after {idle:.0f} minutes with nobody connected", "stop")
                 continue
             used = dir_size_mb(ws["dir"]) + _container_rw_mb(ws["container"])
             if used > ws["disk_mb"]:

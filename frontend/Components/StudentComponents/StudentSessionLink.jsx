@@ -23,6 +23,16 @@ function CopyField({ label, value }) {
   );
 }
 
+// The address of a running session is only handed out by this call, which also writes the
+// access log entry. Returns the link, or null with a message.
+async function fetchSessionLink(taskId) {
+  const res = await fetch(`${API_BASE}/tasks/${taskId}/open`, {
+    headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  return res.ok ? { link: data.link } : { error: data.error || "Could not open the session" };
+}
+
 export default function StudentRemoteLink() {
   const username = localStorage.getItem("username");
   const [session, setSession] = useState(null);
@@ -32,6 +42,16 @@ export default function StudentRemoteLink() {
   // for it, not fetched on every 5s poll: a token is only valid for this one session and there's
   // no point minting a fresh one nobody's about to use.
   const [ssh, setSsh] = useState({ status: "idle", token: null, error: null });
+  const [openError, setOpenError] = useState("");
+
+  const openSession = async (copyOnly) => {
+    setOpenError("");
+    const r = await fetchSessionLink(session.id);
+    if (r.error) { setOpenError(r.error); return; }
+    const url = r.link.startsWith("http") ? r.link : `http://${r.link}`;
+    if (copyOnly) { try { await navigator.clipboard.writeText(url); } catch { /* ignore */ } }
+    else window.open(url, "_blank", "noopener,noreferrer");
+  };
 
   async function fetchSession() {
     if (!username) return;
@@ -123,7 +143,7 @@ export default function StudentRemoteLink() {
     );
   }
 
-  const isWorkspace = session.vm_username === "workspace" || (session.link || "").includes("trycloudflare.com");
+  const isWorkspace = session.vm_username === "workspace";
   const ends = session.expiry_time ? new Date(session.expiry_time).getTime() : null;
   const left = ends ? Math.max(0, Math.round((ends - now) / 1000)) : null;
 
@@ -146,16 +166,20 @@ export default function StudentRemoteLink() {
 
         {session.status === "running" && isWorkspace && (
           <>
-            <CopyField label="Workspace address" value={session.link} />
             {session.vm_password ? (
               <CopyField label="Password (works only during this session)" value={session.vm_password} />
             ) : (
               <p className="text-sm text-red-700">Log out and log in again to see the password.</p>
             )}
-            <a href={session.link} target="_blank" rel="noopener noreferrer"
-               className="px-4 py-2 bg-gray-900 hover:bg-black text-white rounded-md text-center font-semibold">
+            <button onClick={() => openSession(false)} disabled={!session.has_link}
+               className="px-4 py-2 bg-gray-900 hover:bg-black text-white rounded-md text-center font-semibold disabled:opacity-50">
               Open workspace
-            </a>
+            </button>
+            <button onClick={() => openSession(true)} disabled={!session.has_link}
+               className="text-sm text-gray-600 underline text-left disabled:opacity-50">
+              Copy the workspace address
+            </button>
+            {openError && <p className="text-sm text-red-700">{openError}</p>}
             <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-sm text-blue-900">
               <p className="font-semibold mb-2">How it works</p>
               <ul className="list-disc ml-5 flex flex-col gap-1">
@@ -207,16 +231,15 @@ export default function StudentRemoteLink() {
           <>
             <p className="text-sm"><b>Username:</b> {session.vm_username}</p>
             <p className="text-sm"><b>Password:</b> {session.vm_password || "(log in again to see it)"}</p>
-            {session.link && (
-              <a
-                href={session.link.startsWith("http") ? session.link : `http://${session.link}`}
-                target="_blank"
-                rel="noopener noreferrer"
+            {session.has_link && (
+              <button
+                onClick={() => openSession(false)}
                 className="mt-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-center"
               >
                 Connect Now
-              </a>
+              </button>
             )}
+            {openError && <p className="text-sm text-red-700">{openError}</p>}
           </>
         )}
 

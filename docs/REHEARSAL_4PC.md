@@ -107,3 +107,25 @@ Not covered by leases: a remote session cannot resume on another PC. Say this in
    better than a missing row.
 3. Anything you could not test (off-campus access, an 8 GB job, shared student storage) goes in the
    report as "not yet built", not as passed.
+
+## H. Off-campus access (Objective 7)
+
+Workspace sessions use an outbound tunnel (cloudflared). Hyper-V VM sessions are on the lab network
+only and do not meet "no inbound ports"; say so in the report. Prepare each PC first: start the
+agent once with Docker running and wait until the log says the workspace image is ready and
+cloudflared is downloaded.
+
+| # | Do this | Pass if | Result |
+|---|---|---|---|
+| H1 | From a phone on mobile data (not campus Wi-Fi), request a workspace and time it until the editor opens | Under 60 seconds on a prepared PC. Also read the "Ready N s after the request" line in the session's log | |
+| H2 | On the lab PC run `netstat -ano \| findstr LISTENING` while a workspace runs | The workspace ports show `127.0.0.1` only, never `0.0.0.0` | |
+| H3 | Stop the session on the website | The address stops answering within about 15 seconds | |
+| H4 | Open the session, then look at its log as admin | An "Opened by ... from <address>" line with the phone's address | |
+| H5 | Try the address of a running session while logged in as a different student | Refused (403) | |
+| H6 | Let a session pass its end time | The password and address stop working; the session shows as finished | |
+| H7 | Leave a workspace with no browser connected for the idle time (30 minutes, or set `CRMS_IDLE_MINUTES` lower for the test) | It closes and the log says why | |
+| H8 | Kill the `cloudflared` process on the lab PC during a session | A new address appears within about 30 seconds; the "Open" button works again; the end time did not change | |
+
+Known limit: a quick-tunnel address works for anyone who has it and the password. What expires is the
+session password and the tunnel. A named tunnel with Cloudflare Access (signed, expiring tokens per
+user) needs a Cloudflare account and a domain, and is the production version.

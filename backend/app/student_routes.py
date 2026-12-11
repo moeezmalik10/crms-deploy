@@ -4,6 +4,7 @@ from app import db
 from app.models import User, TaskRequest, MLResult
 from app.allocation_engine import allocate_task, default_priority, higher_or_equal_priority_pending, stop_task, log_event
 from app.quotas import refresh_student_quota, session_quota_message
+from app.pool_security import client_public_ip
 from app.guacamole_gateway import issue_ssh_connection_token, GuacamoleTokenError
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 
@@ -113,6 +114,28 @@ def guacamole_token(task_id):
         return jsonify({"error": str(e)}), 400
     return jsonify({"token": token})
 
+@student_bp.route("/tasks/<int:task_id>/open", methods=["GET"])
+@jwt_required()
+def open_session(task_id):
+    """The only way to get a running session's address. Checks the login token and ownership,
+    that the session is running and not past its end time, and writes an access-log entry."""
+    task = TaskRequest.query.get_or_404(task_id)
+    current_user = _current_user()
+    if not _owns_task(task, current_user):
+        return jsonify({"error": "Unauthorized"}), 403
+    if task.mode != "remote" or task.status != "running" or not task.link:
+        return jsonify({"error": "This session is not running"}), 409
+    expiry = task.expiry_time
+    if expiry is not None:
+        expiry = expiry if expiry.tzinfo else expiry.replace(tzinfo=timezone.utc)   # SQLite drops tzinfo
+        if expiry <= datetime.now(timezone.utc):
+            return jsonify({"error": "This session has ended"}), 409
+    log_event(task.id, task.assigned_node_id, "running",
+              f"Opened by {current_user.username} from {client_public_ip() or 'unknown address'}")
+    db.session.commit()
+    return jsonify({"link": task.link})
+
+
 @student_bp.route("/tasks/my/<username>", methods=["GET"])
 @jwt_required()
 def get_my_sessions(username):
@@ -160,7 +183,7 @@ def get_my_sessions(username):
         "duration_minutes": t.duration_minutes,
         "status": t.status,
         "assigned_pc": t.assigned_pc,
-        "link": t.link,
+        "has_link": bool(t.link),   # the address itself comes from /tasks/<id>/open, which logs it
         "start_time": t.start_time.isoformat() if t.start_time else None,
         "expiry_time": t.expiry_time.isoformat() if t.expiry_time else None,
         "vm_username": t.vm_username,

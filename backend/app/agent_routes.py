@@ -237,7 +237,15 @@ def task_ready(task_id):
     # Stopped or given up while it was starting: don't bring it back to life
     if task.status not in ("allocated", "starting", "running"):
         return jsonify({"error": f"task is {task.status}"}), 409
-    
+    # Already running: the agent only has a new address (its tunnel was reopened). Changing
+    # nothing else keeps the session's start time and end time as they were.
+    if task.status == "running":
+        if task.mode == "remote" and data.get("link"):
+            task.link = data["link"]
+            log_event(task.id, task.assigned_node_id, "running", "Access address changed (tunnel reopened)")
+            db.session.commit()
+        return jsonify({"status": "success"}), 200
+
     task.status = "running"
     task.start_time = datetime.now(timezone.utc)
     
@@ -253,7 +261,14 @@ def task_ready(task_id):
         task.vm_password = data.get("password")
         task.ssh_port = data.get("ssh_port")
     
-    log_event(task.id, task.assigned_node_id, "running", "Node Agent reported success. Session live.")
+    ready_after = ""
+    if task.created_at:
+        waited = (task.start_time - _aware(task.created_at)).total_seconds()
+        ready_after = f" Ready {waited:.0f} s after the request"
+        if task.allocated_at:
+            ready_after += f" ({(task.start_time - _aware(task.allocated_at)).total_seconds():.0f} s after a PC was chosen)"
+        ready_after += "."
+    log_event(task.id, task.assigned_node_id, "running", "Node Agent reported success. Session live." + ready_after)
     db.session.commit()
     return jsonify({"status": "success"}), 200
 
@@ -274,7 +289,8 @@ def agent_stop_task(task_id):
     task = TaskRequest.query.get(task_id)
     if task and not task_belongs_to_caller(task):
         return jsonify({"error": "not your task"}), 403
-    result = stop_task(task_id, reason="Agent Process Finished") 
+    reason = ((request.get_json(silent=True) or {}).get("reason") or "Agent Process Finished")[:150]
+    result = stop_task(task_id, reason=reason)
     return jsonify(result), 200
     
 @agent_bp.route("/agent/tasks/<int:task_id>/error", methods=["POST"])
