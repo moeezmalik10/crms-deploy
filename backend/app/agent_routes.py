@@ -1,3 +1,5 @@
+import re
+import json
 from flask import Blueprint, request, jsonify, g
 from datetime import datetime, timezone, timedelta
 from app import db
@@ -16,6 +18,19 @@ def _aware(dt):
     return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+_SLOT_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
+
+
+def _clean_slots(slots):
+    """The agent's VM slot report as stored JSON, keeping only well-formed entries."""
+    if not isinstance(slots, dict):
+        return None
+    clean = {name: [t for t in types if isinstance(t, str) and len(t) <= 50][:32]
+             for name, types in list(slots.items())[:8]
+             if _SLOT_NAME.fullmatch(str(name)) and isinstance(types, list)}
+    return json.dumps(clean) if clean else None
+
+
 def _apply_hardware(node, data):
     """Hardware facts an agent reports at registration and in heartbeats."""
     hw = data.get("hardware") or {}
@@ -27,6 +42,7 @@ def _apply_hardware(node, data):
     if hw.get("storage_free_gb") is not None: node.free_storage_gb = float(hw["storage_free_gb"])
     if hw.get("sandbox_mode"): node.sandbox_mode = str(hw["sandbox_mode"])[:20]
     if hw.get("agent_version"): node.agent_version = str(hw["agent_version"])[:20]
+    if "vm_slots" in hw: node.vm_slots = _clean_slots(hw["vm_slots"])
     node.public_ip = client_public_ip()[:64]
     node.ip_address = node.lan_ip or node.public_ip
 
@@ -207,6 +223,7 @@ def poll_tasks(pc_name):
         "cores": task.required_cpu or 1,
         "ram_mb": task.required_ram_mb or 2048,
         "disk_mb": task.required_disk_mb or 3072,
+        "vm_slot": task.vm_slot,
     }), 200
 
 @agent_bp.route("/agent/tasks/<int:task_id>/ready", methods=["POST"])
@@ -217,6 +234,9 @@ def task_ready(task_id):
     task = TaskRequest.query.get_or_404(task_id)
     if not task_belongs_to_caller(task):
         return jsonify({"error": "not your task"}), 403
+    # Stopped or given up while it was starting: don't bring it back to life
+    if task.status not in ("allocated", "starting", "running"):
+        return jsonify({"error": f"task is {task.status}"}), 409
     
     task.status = "running"
     task.start_time = datetime.now(timezone.utc)

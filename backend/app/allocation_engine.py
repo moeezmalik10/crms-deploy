@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import datetime, timezone, timedelta
 from app import db
@@ -186,6 +187,31 @@ def _consolidate(task, nodes, usage_map, active_tasks, profile):
     return best_node, (best_evict or [])
 
 
+def node_slots(node):
+    """{vm name: [task types it can serve]} for one PC; empty for a PC without VM slots."""
+    try:
+        slots = json.loads(node.vm_slots or "{}")
+    except ValueError:
+        return {}
+    return slots if isinstance(slots, dict) else {}
+
+
+def free_slot(node, stats, task_type):
+    """A VM on this PC that serves task_type and that no live session holds, or None."""
+    held = set(stats["reserved_slots"]) | set(stats["used_slots"])
+    return next((name for name, types in sorted(node_slots(node).items())
+                 if name not in held and task_type in types), None)
+
+
+def slot_counts(node, stats):
+    """Total / reserved (not started yet) / in use / free VM slots of one PC."""
+    names = set(node_slots(node))
+    reserved = len(names & set(stats.get("reserved_slots", [])))
+    in_use = len(names & set(stats.get("used_slots", [])))
+    return {"total": len(names), "reserved": reserved, "in_use": in_use,
+            "free": max(0, len(names) - reserved - in_use)}
+
+
 def lock_online_nodes():
     """Online, recently-heard-from nodes, locked for the rest of this transaction. Every path
     that decides where resource-pool work lands - compute tasks here, storage placement in _storage_targets - must lock its candidate
@@ -228,7 +254,8 @@ def compute_node_usage(node_ids, exclude_task_id=None):
     active_tasks = q.all()
 
     usage_map = {n_id: {"cpu": 0, "ram": 0, "disk": 0, "phys": 0, "rem": 0, "job": 0,
-                         "used_cpu": 0, "used_ram": 0, "reserved_cpu": 0, "reserved_ram": 0}
+                         "used_cpu": 0, "used_ram": 0, "reserved_cpu": 0, "reserved_ram": 0,
+                         "used_slots": [], "reserved_slots": []}
                  for n_id in node_ids}
     physical_node_ids = {t.assigned_node_id for t in active_tasks if t.mode == "physical"}
     for t in active_tasks:
@@ -242,6 +269,7 @@ def compute_node_usage(node_ids, exclude_task_id=None):
         bucket = "used" if t.status == "running" else "reserved"
         usage[f"{bucket}_cpu"] += (t.required_cpu or 0)
         usage[f"{bucket}_ram"] += (t.required_ram_mb or 0)
+        if t.vm_slot: usage[f"{bucket}_slots"].append(t.vm_slot)
 
     nodes_by_id = {n.id: n for n in Node.query.filter(Node.id.in_(node_ids)).all()} if physical_node_ids else {}
     for n_id in physical_node_ids:
@@ -390,10 +418,11 @@ def allocate_task(task_id):
                 no_node_reason = ("Queued: no online device can run jobs yet - a contributor needs the Windows sandbox "
                                   "(setup_sandbox.bat, no extra software) or Docker Desktop running.")
         elif task.mode == "remote":
-            nodes = [n for n in nodes if n.sandbox_mode == "docker"]
+            # A PC with VM slots runs the session in a VM; any other PC needs Docker.
+            nodes = [n for n in nodes if node_slots(n) or n.sandbox_mode == "docker"]
             if online_count and not nodes:
-                no_node_reason = ("Queued: workspaces need a device with Docker Desktop running; "
-                                  f"{online_count} device(s) are online but none has Docker.")
+                no_node_reason = ("Queued: sessions need a device with a VM slot or Docker Desktop running; "
+                                  f"{online_count} device(s) are online but none has either.")
 
         if not nodes:
             task.status = "pending"
@@ -420,10 +449,19 @@ def allocate_task(task_id):
             if m.node_id not in metric_map:
                 metric_map[m.node_id] = m
                 
+        # A PC that offers VM slots is only a candidate while one that fits this task is free
+        if task.mode == "remote":
+            full = [n for n in nodes
+                    if node_slots(n) and not free_slot(n, usage_map[n.id], task.task_type)]
+            nodes = [n for n in nodes if n not in full]
+        else:
+            full = []
+
         # SCORING ENGINE
         best_node = None
         highest_score = float('-inf')
-        skipped = []   # why each node was not chosen, shown to the admin
+        # why each node was not chosen, shown to the admin
+        skipped = [f"{n.name}: no free VM slot for {task.task_type}" for n in full]
 
         for node in nodes:
             latest_metric = metric_map.get(node.id)
@@ -554,6 +592,8 @@ def allocate_task(task_id):
 
         task.assigned_node_id = best_node.id
         task.assigned_pc = best_node.name
+        task.vm_slot = (free_slot(best_node, usage_map[best_node.id], task.task_type)
+                        if task.mode == "remote" else None)
         task.required_cpu = profile["cpu"]
         task.required_ram_mb = profile["ram"]
         if profile.get("disk"):
@@ -616,6 +656,7 @@ def requeue_task(t, node, reason):
     t.assigned_pc = None
     t.allocated_at = None
     t.lease_expires_at = None
+    t.vm_slot = None
     t.start_time = None
     t.expiry_time = None
     t.exit_code = None

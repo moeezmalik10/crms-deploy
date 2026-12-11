@@ -245,6 +245,29 @@ def disk_usage():
     return psutil.disk_usage(os.path.splitdrive(HERE)[0] + os.sep if IS_WINDOWS else HERE)
 
 
+VM_SLOTS = {}   # {vm name: [task types]}, filled in by agent.py when Hyper-V VMs are enabled
+
+
+def usable_vm_slots(vm_configs, task_map, default_vm, password_for):
+    """The VMs this PC can really offer: a password is set, and the VM and its CleanState
+    snapshot exist. The default VM also serves task types that no VM is mapped to."""
+    task_types = ["dev_cpp", "ubuntu", "anylogic", "vs_code", "visual_studio", "android_studio",
+                  "oracle", "sumo", "ml_node"]
+    slots = {}
+    for name in vm_configs:
+        if not password_for(name):
+            continue
+        found = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"Get-VMSnapshot -VMName '{name}' -Name 'CleanState' -ErrorAction Stop | Out-Null"],
+            capture_output=True, text=True)
+        if found.returncode != 0:
+            print(f"[agent.py] VM '{name}' not offered: no VM with a CleanState snapshot")
+            continue
+        slots[name] = [t for t in task_types if task_map.get(t, default_vm) == name]
+    return slots
+
+
 def hardware_info():
     du = disk_usage()
     return {
@@ -256,6 +279,7 @@ def hardware_info():
         "storage_free_gb": round(du.free / 1024**3, 2),
         "sandbox_mode": SANDBOX,
         "agent_version": AGENT_VERSION,
+        "vm_slots": VM_SLOTS,
     }
 
 

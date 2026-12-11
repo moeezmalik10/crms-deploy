@@ -34,6 +34,7 @@ NEW_COLUMNS = {
     ],
     "task_request": [
         ("required_disk_mb", "DOUBLE PRECISION"),
+        ("vm_slot", "VARCHAR(40)"),
         ("job_runtime", "VARCHAR(20)"),
         ("job_entry", "VARCHAR(255)"),
         ("job_args", "VARCHAR(500)"),
@@ -55,6 +56,7 @@ NEW_COLUMNS["node"].extend([
     ("last_failure_at", "TIMESTAMPTZ"),
     ("quarantined_until", "TIMESTAMPTZ"),
     ("lease_lost_at", "TIMESTAMPTZ"),
+    ("vm_slots", "TEXT"),
 ])
 
 # (table, constraint name, check expression) - added in their own try/except below, after the

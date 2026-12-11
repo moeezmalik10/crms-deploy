@@ -118,6 +118,9 @@ class Node(db.Model):
     # Set when a unit's lease runs out here: no new work until a heartbeat newer than this.
     lease_lost_at = db.Column(db.DateTime(timezone=True))
 
+    # VM slots this PC offers, as JSON {"vm name": ["task type", ...]}; reported by the agent.
+    vm_slots = db.Column(db.Text)
+
     __table_args__ = (
         # A small epsilon absorbs float rounding, not real over-booking. Defined here (not only
         # in the Postgres migration) so SQLite test databases enforce it too - a constraint only
@@ -220,6 +223,7 @@ class TaskRequest(db.Model):
     link = db.Column(db.String(255))
     vm_username = db.Column(db.String(100))
     vm_password = db.Column(db.String(100))
+    vm_slot = db.Column(db.String(40))   # which VM on the PC this session holds
     # The workspace container's SSH port (see node-agent/pool_runtime.py's WORKSPACE_DOCKERFILE
     # and app.guacamole_gateway) - set alongside vm_username/vm_password when a remote session
     # reports ready, used only to issue a Guacamole JSON-auth token for this one session.

@@ -68,6 +68,10 @@ export default function PoolDashboard({ admin = false }) {
             <div><b>{gb(t.storage_total_gb)}</b>disk in online devices</div>
             <div><b>{num(t.cpu_used_avg)}%</b>average CPU load</div>
             <div><b>{t.jobs_running}</b>jobs and <b>{t.workspaces_running}</b>workspaces running</div>
+            {t.vm_slots?.total > 0 && (
+              <div><b>{t.vm_slots.free}</b>of {t.vm_slots.total} VM slots free
+                ({t.vm_slots.reserved} reserved, {t.vm_slots.in_use} in use)</div>
+            )}
           </section>
         )}
 

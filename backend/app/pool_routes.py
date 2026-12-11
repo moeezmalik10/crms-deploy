@@ -16,7 +16,8 @@ from sqlalchemy import func
 
 from app import db
 from app.allocation_engine import (PRIORITY_BATCH, allocate_task, compute_node_usage, fitting_device_count,
-                                   higher_or_equal_priority_pending, log_event, release_node_tasks, stop_task)
+                                   higher_or_equal_priority_pending, log_event, release_node_tasks, slot_counts,
+                                   stop_task)
 from app.models import (DeviceEnrollment, Node, NodeMetrics, NodeMetricsHistory, PoolBlob, PoolChunk,
                         PoolFile, PoolReplica, TaskExecutionLog, TaskRequest, User)
 from app.pool_security import (decrypt_chunk, encrypt_chunk, new_file_key, new_join_code,
@@ -222,6 +223,7 @@ def ledger():
             "in_use_cpu": in_use_cpu, "in_use_ram_mb": in_use_ram,
             "free_cpu": max(0, (n.share_cores or n.total_cores or 0) - reserved_cpu - in_use_cpu),
             "free_ram_mb": max(0, (n.share_ram_mb or n.total_ram_mb or 0) - reserved_ram - in_use_ram),
+            "vm_slots": slot_counts(n, stats),
         })
     return jsonify(out)
 
@@ -281,6 +283,8 @@ def overview():
                         "shared_cores", "shared_ram_mb", "shared_storage_gb",
                         "lent_cores", "lent_ram_mb", "lent_disk_mb", "jobs_running", "workspaces_running")}
     cpu_used = []
+    slots = {"total": 0, "reserved": 0, "in_use": 0, "free": 0}
+    usage = compute_node_usage([n.id for n in nodes]) if nodes else {}
     for n in nodes:
         state = node_state(n)
         t["devices"] += 1
@@ -291,6 +295,9 @@ def overview():
         m = NodeMetrics.query.filter_by(node_id=n.id).order_by(NodeMetrics.timestamp.desc()).first()
         cores = n.total_cores or 0
         t["cores_online"] += cores
+        if state == "online":
+            for key, value in slot_counts(n, usage[n.id]).items():
+                slots[key] += value
         if n.cpu_ghz:
             t["ghz_total"] += cores * n.cpu_ghz
         t["ram_total_mb"] += n.total_ram_mb or 0
@@ -318,6 +325,7 @@ def overview():
     for k in ("ghz_total", "ram_total_mb", "ram_free_mb", "storage_total_gb", "storage_free_gb",
               "shared_cores", "shared_ram_mb", "shared_storage_gb", "lent_ram_mb", "lent_disk_mb"):
         t[k] = round(t[k], 1)
+    t["vm_slots"] = slots
     return jsonify(t)
 
 

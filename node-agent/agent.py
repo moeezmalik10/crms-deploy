@@ -141,7 +141,84 @@ def load_vm_password(vm_name):
 # Tracks all active VM sessions simultaneously
 # =====================
 _state_lock = threading.Lock()
-_active_vms = {}  # { "windows_10": {"ip": "x.x.x.x", "proc": <http_proc>} }
+_active_vms = {}  # { "windows_10": {"ip": "x.x.x.x", "proc": <http_proc>, "task_id": 7} }
+_vm_locks = {}    # one per VM: starting and tearing down never overlap
+
+
+def vm_lock(vm_name):
+    with _state_lock:
+        return _vm_locks.setdefault(vm_name, threading.Lock())
+
+
+def task_is_live(task_id):
+    """False once the website has stopped, failed or deleted the task. A network problem
+    counts as live, so a short outage never wipes a student's session."""
+    try:
+        r = API.get(f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/status",
+                    params={"pc_name": NODE_NAME}, timeout=15)
+        if r.status_code == 404:
+            return False
+        return r.status_code != 200 or r.json().get("status") in ("allocated", "starting", "running")
+    except Exception:
+        return True
+
+
+def report_vm_error(task_id, reason):
+    print(f"[agent.py] ERROR: {reason}")
+    try:
+        API.post(f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/error",
+                 json={"reason": reason, "pc_name": NODE_NAME}, timeout=10)
+    except Exception as e:
+        print(f"[agent.py] WARNING: Could not report the error: {e}")
+
+
+def end_vm_session(vm_name, task_id):
+    """Close one session's VM. Does nothing if the VM no longer belongs to that task."""
+    with vm_lock(vm_name):
+        _close_vm(vm_name, task_id)
+
+
+def _close_vm(vm_name, task_id):
+    with _state_lock:
+        info = _active_vms.get(vm_name)
+        if not info or info["task_id"] != task_id:
+            return False
+        _active_vms.pop(vm_name)
+
+    print(f"[agent.py] Session ended for task {task_id}. Cleaning up...")
+    stop_http_server(info["proc"], vm_name)
+
+    # Restore VM to clean snapshot (removes student files, keeps tools)
+    print(f"[agent.py] Restoring VM '{vm_name}' to CleanState snapshot...")
+    subprocess.run([
+        "powershell", "-Command",
+        f"Restore-VMSnapshot -VMName '{vm_name}' -Name 'CleanState' -Confirm:$false"
+    ])
+    print(f"[agent.py] VM '{vm_name}' restored to clean state.")
+
+    subprocess.run([
+        "powershell", "-Command",
+        f"Stop-VM -Name '{vm_name}' -Force"
+    ])
+    print(f"[agent.py] VM '{vm_name}' stopped.")
+    return True
+
+
+def watch_vm_session(vm_name, task_id, ends_at):
+    """Closes the VM when the session's time is up or the website ends it early."""
+    while True:
+        time.sleep(5)
+        with _state_lock:
+            info = _active_vms.get(vm_name)
+        if not info or info["task_id"] != task_id:
+            return
+        if ends_at and time.time() >= ends_at:
+            end_vm_session(vm_name, task_id)
+            notify_backend_stop(task_id)
+            return
+        if not task_is_live(task_id):
+            end_vm_session(vm_name, task_id)
+            return
 
 
 # =====================
@@ -412,10 +489,67 @@ def notify_backend_stop(task_id):
 # =====================
 # TASK HANDLER
 # =====================
+def _boot_vm(task_id, vm_name, cfg):
+    """Boots the VM, gives it a fresh password and tells the server. True on success."""
+    # 1. Boot the VM from its clean snapshot, so the stored password is the one in force
+    #    even if an earlier session ended without restoring it
+    subprocess.run([
+        "powershell", "-Command",
+        f"Restore-VMSnapshot -VMName '{vm_name}' -Name 'CleanState' -Confirm:$false"
+    ])
+    subprocess.run([
+        "powershell", "-Command",
+        f"Start-VM -Name '{vm_name}'"
+    ], check=True)
+
+    # 2. Get VM LAN IP
+    vm_ip = get_vm_ip(vm_name)
+    print(f"[agent.py] VM IP: {vm_ip}")
+
+    # 3. Start HTTP server for this VM
+    http_proc = start_http_server(vm_name, cfg)
+
+    # 4. Store in active sessions
+    with _state_lock:
+        _active_vms[vm_name].update(ip=vm_ip, proc=http_proc)
+
+    # 5. Start agent_server.py on VM via WinRM
+    start_agent_server_on_vm(vm_ip, cfg)
+
+    # Give this session its own password. Restoring the snapshot afterwards undoes it.
+    session_password = pool.new_vm_password()
+    if not pool.set_vm_password(vm_ip, cfg["username"], cfg["password"], session_password):
+        report_vm_error(task_id, f"Could not set a new password on VM '{vm_name}', so the session was not started")
+        return False
+
+    # 6. Build browser link
+    host_ip     = get_ip()
+    browser_url = f"http://{host_ip}:{cfg['http_port']}/index.html"
+    print(f"[agent.py] Browser URL: {browser_url}")
+
+    # 7. Send payload to backend
+    payload = {
+        "mode":      "remote",
+        "pc_name":   NODE_NAME,
+        "hostname":  vm_name,
+        "ip":        vm_ip,
+        "username":  cfg["username"],
+        "password":  session_password,
+        "port":      cfg["rdp_port"],
+        "link":      browser_url,
+    }
+    r = API.post(f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/ready", json=payload, timeout=10)
+    if r.status_code != 200:
+        print(f"[agent.py] Server did not accept the session (HTTP {r.status_code}); closing it")
+        return False
+    print(f"[agent.py] VM info + link sent to backend: {browser_url}")
+    return True
+
+
 # =====================
 # MAIN TASK HANDLER
 # =====================
-def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2048, disk_mb=3072):
+def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2048, disk_mb=3072, vm_slot=None):
 
     ready_url = f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/ready"
 
@@ -430,109 +564,46 @@ def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2
 
     if mode == "remote":
 
-        # Resolve which VM to use based on task_name
-        vm_name = resolve_vm_name(task_name)
+        # The server picks the VM slot; an older server sends none, so map the task name here.
+        # Only names from VM_CONFIGS are ever used: they go into PowerShell commands.
+        vm_name = vm_slot or resolve_vm_name(task_name)
         cfg     = VM_CONFIGS.get(vm_name)
 
         if not cfg:
-            print(f"[agent.py] ERROR: VM '{vm_name}' not in VM_CONFIGS.")
+            report_vm_error(task_id, f"VM '{vm_name}' is not set up on this PC")
             return
 
         password = load_vm_password(vm_name)
         if not password:
-            reason = f"No password for VM '{vm_name}' in vm_credentials.json on this PC"
-            print(f"[agent.py] ERROR: {reason}")
-            API.post(f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/error", json={"reason": reason}, timeout=10)
+            report_vm_error(task_id, f"No password for VM '{vm_name}' in vm_credentials.json on this PC")
             return
         cfg = {**cfg, "password": password}
 
-        print(f"[agent.py] Starting VM '{vm_name}' for task '{task_name}' (task_id: {task_id})")
-
-        # 1. Boot the VM from its clean snapshot, so the stored password is the one in force
-        #    even if an earlier session ended without restoring it
-        subprocess.run([
-            "powershell", "-Command",
-            f"Restore-VMSnapshot -VMName '{vm_name}' -Name 'CleanState' -Confirm:$false"
-        ])
-        subprocess.run([
-            "powershell", "-Command",
-            f"Start-VM -Name '{vm_name}'"
-        ], check=True)
-
-        # 2. Get VM LAN IP
-        vm_ip = get_vm_ip(vm_name)
-        print(f"[agent.py] VM IP: {vm_ip}")
-
-        # 3. Start HTTP server for this VM
-        http_proc = start_http_server(vm_name, cfg)
-
-        # 4. Store in active sessions
-        with _state_lock:
-            _active_vms[vm_name] = {"ip": vm_ip, "proc": http_proc}
-
-        # 5. Start agent_server.py on VM via WinRM
-        start_agent_server_on_vm(vm_ip, cfg)
-
-        # Give this session its own password. Restoring the snapshot afterwards undoes it.
-        session_password = pool.new_vm_password()
-        if not pool.set_vm_password(vm_ip, cfg["username"], cfg["password"], session_password):
-            reason = f"Could not set a new password on VM '{vm_name}', so the session was not started"
-            print(f"[agent.py] ERROR: {reason}")
+        with vm_lock(vm_name):
             with _state_lock:
-                _active_vms.pop(vm_name, None)
-            stop_http_server(http_proc, vm_name)
-            subprocess.run(["powershell", "-Command", f"Stop-VM -Name '{vm_name}' -Force"])
-            API.post(f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/error", json={"reason": reason}, timeout=10)
-            return
+                previous = _active_vms.get(vm_name)
+            if previous:
+                if task_is_live(previous["task_id"]):
+                    report_vm_error(task_id, f"VM '{vm_name}' is still in use by another session")
+                    return
+                _close_vm(vm_name, previous["task_id"])
 
-        # 6. Build browser link
-        host_ip     = get_ip()
-        browser_url = f"http://{host_ip}:{cfg['http_port']}/index.html"
-        print(f"[agent.py] Browser URL: {browser_url}")
-
-        # 7. Send payload to backend
-        payload = {
-            "mode":      "remote",
-            "pc_name":   NODE_NAME,
-            "hostname":  vm_name,
-            "ip":        vm_ip,
-            "username":  cfg["username"],
-            "password":  session_password,
-            "port":      cfg["rdp_port"],
-            "link":      browser_url,
-        }
-        API.post(ready_url, json=payload, timeout=10)
-        print(f"[agent.py] VM info + link sent to backend: {browser_url}")
-
-        # 8. Auto shutdown after duration
-        def shutdown():
-            print(f"[agent.py] Session ended for task {task_id}. Cleaning up...")
-
+            print(f"[agent.py] Starting VM '{vm_name}' for task '{task_name}' (task_id: {task_id})")
             with _state_lock:
-                info = _active_vms.pop(vm_name, None)
+                _active_vms[vm_name] = {"ip": None, "proc": None, "task_id": task_id}
+            try:
+                ready = _boot_vm(task_id, vm_name, cfg)
+            except Exception as e:
+                report_vm_error(task_id, f"Could not start VM '{vm_name}': {type(e).__name__}")
+                ready = False
+            if not ready:
+                _close_vm(vm_name, task_id)
+                return
 
-            if info:
-                stop_http_server(info["proc"], vm_name)
-
-            # Restore VM to clean snapshot (removes student files, keeps tools)
-            print(f"[agent.py] Restoring VM '{vm_name}' to CleanState snapshot...")
-            subprocess.run([
-                "powershell", "-Command",
-                f"Restore-VMSnapshot -VMName '{vm_name}' -Name 'CleanState' -Confirm:$false"
-            ])
-            print(f"[agent.py] VM '{vm_name}' restored to clean state.")
-            
-            subprocess.run([
-                "powershell", "-Command",
-                f"Stop-VM -Name '{vm_name}' -Force"
-            ])
-            print(f"[agent.py] VM '{vm_name}' stopped.")
-
-            notify_backend_stop(task_id)
-
-        threading.Timer(duration * 60, shutdown).start()
-        print(f"[agent.py] VM will stop after {duration} minute(s)")
-        
+        ends_at = time.time() + duration * 60 if duration else None
+        threading.Thread(target=watch_vm_session, args=(vm_name, task_id, ends_at), daemon=True).start()
+        if duration:
+            print(f"[agent.py] VM will stop after {duration} minute(s)")
 
     # ======================================================
     # PHYSICAL MODE
@@ -587,6 +658,7 @@ def command_polling_loop():
                         "cores":            data.get("cores", 1),
                         "ram_mb":           data.get("ram_mb", 2048),
                         "disk_mb":          data.get("disk_mb", 3072),
+                        "vm_slot":          data.get("vm_slot"),
                     },
                     daemon=True
                 ).start()
@@ -615,6 +687,10 @@ if __name__ == "__main__":
         print(f"Win sandbox  : {pool.win_sandbox.LAST_ERROR}")
     print(f"Pool storage : {pool.STORAGE_DIR}")
     print("=" * 40)
+
+    if USE_HYPERV_VMS:
+        pool.VM_SLOTS = pool.usable_vm_slots(VM_CONFIGS, TASK_VM_MAP, DEFAULT_VM, load_vm_password)
+        print(f"VM slots     : {', '.join(pool.VM_SLOTS) or 'none'}")
 
     # A free Render backend that's been idle for 15+ minutes takes "about a minute" to wake up
     # (see DEPLOY_GUIDE.md) - 3 tries x 15s (45s total) wasn't quite enough margin, so this
