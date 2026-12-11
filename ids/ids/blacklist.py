@@ -14,14 +14,3 @@ def is_blacklisted(ip_address):
     except Exception as e:
         print("Blacklist check failed:", type(e).__name__, e)
         return False
-
-
-def blacklist_ip(ip_address):
-    url = f"{SUPABASE_URL}/rest/v1/blacklisted_ips"
-
-    try:
-        requests.post(url, json={
-            "ip_address": ip_address
-        }, headers=headers, timeout=20)
-    except Exception as e:
-        print("Blacklist save failed:", type(e).__name__, e)

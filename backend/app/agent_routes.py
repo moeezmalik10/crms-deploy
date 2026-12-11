@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify, g
 from datetime import datetime, timezone, timedelta
 from app import db
+from app import leases
 from app.models import Node, NodeMetrics, NodeMetricsHistory, TaskRequest
 from app.pool_security import agent_auth, task_belongs_to_caller, client_public_ip
 from app.allocation_engine import stop_task, log_event, release_node_tasks, clear_node_failure
@@ -173,6 +174,9 @@ def poll_tasks(pc_name):
 
     # Mark as starting so other agents don't pick it up
     task.status = "starting"
+    # An agent that renews leases says so with ?lease=1; older agents keep the heartbeat rule only
+    leased = task.mode == "job" and not g.legacy and request.args.get("lease") == "1"
+    task.lease_expires_at = leases.new_expiry() if leased else None
     db.session.commit()
 
     if task.mode == "job":

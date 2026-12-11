@@ -46,6 +46,7 @@ NEW_COLUMNS = {
         ("allocated_at", "TIMESTAMPTZ"),
         ("result_sha256", "VARCHAR(64)"),
         ("ssh_port", "INTEGER"),
+        ("lease_expires_at", "TIMESTAMPTZ"),
     ],
 }
 
@@ -53,6 +54,7 @@ NEW_COLUMNS["node"].extend([
     ("consecutive_failures", "INTEGER DEFAULT 0 NOT NULL"),
     ("last_failure_at", "TIMESTAMPTZ"),
     ("quarantined_until", "TIMESTAMPTZ"),
+    ("lease_lost_at", "TIMESTAMPTZ"),
 ])
 
 # (table, constraint name, check expression) - added in their own try/except below, after the

@@ -109,6 +109,35 @@ def _write(name, value):
         f.write(value.strip() + "\n")
 
 
+def new_vm_password():
+    """One session's VM password. The fixed prefix satisfies Windows' complexity rule."""
+    return "Aa1!" + secrets.token_urlsafe(12)
+
+
+def set_vm_password(vm_ip, username, current, new, attempts=5, wait=6):
+    """Changes the VM account's password over WinRM. Returns True only if it really changed.
+    Passwords travel in the environment, so they are not visible on the process command line."""
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$cred = New-Object PSCredential($env:CRMS_VM_USER, "
+        "(ConvertTo-SecureString $env:CRMS_VM_OLD -AsPlainText -Force)); "
+        "Invoke-Command -ComputerName $env:CRMS_VM_IP -Credential $cred "
+        "-ArgumentList $env:CRMS_VM_ACCOUNT, $env:CRMS_VM_NEW -ScriptBlock { param($u, $p) "
+        "Set-LocalUser -Name $u -Password (ConvertTo-SecureString $p -AsPlainText -Force) "
+        "-ErrorAction Stop } -ErrorAction Stop"
+    )
+    env = {**os.environ, "CRMS_VM_IP": vm_ip, "CRMS_VM_USER": username,
+           "CRMS_VM_ACCOUNT": username.split("\\")[-1], "CRMS_VM_OLD": current, "CRMS_VM_NEW": new}
+    for attempt in range(attempts):      # WinRM can take a while after the VM gets its address
+        result = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                                capture_output=True, text=True, env=env)
+        if result.returncode == 0:
+            return True
+        if attempt < attempts - 1:
+            time.sleep(wait)
+    return False
+
+
 def _password(n=12):
     alphabet = string.ascii_letters + string.digits
     return "".join(secrets.choice(alphabet) for _ in range(n))
@@ -323,6 +352,8 @@ def task_status(task_id):
 
 def report_error(task_id, reason):
     log(f"task {task_id}: {reason}")
+    if _abandoned(task_id):
+        return   # the unit was taken back; reporting would fail whoever runs it now
     try:
         _post(f"/agent/tasks/{task_id}/error", json={"reason": reason, "pc_name": NODE_NAME}, timeout=20)
     except Exception as e:
@@ -359,9 +390,47 @@ def _kill_tree(proc):
         pass
 
 
+# ================================================================== leases
+LEASE_RENEW_SECONDS = 10    # the server drops a unit after 40 s without a renewal
+
+
+def _abandoned(task_id):
+    return getattr(_jobs_cancel.get(task_id), "abandoned", False)
+
+
+def abandon(task_id):
+    """Stop a unit the server no longer counts as ours, without reporting anything."""
+    cancel = _jobs_cancel.get(task_id)
+    if cancel:
+        cancel.abandoned = True
+        cancel.set()
+
+
+def renew_leases():
+    ids = list(_jobs_cancel)
+    if not ids:
+        return
+    r = _post("/agent/leases/renew", json={"task_ids": ids}, timeout=8)
+    if r.status_code == 200:
+        for task_id in r.json().get("lost", []):
+            abandon(task_id)
+
+
+def lease_loop():
+    while True:
+        time.sleep(LEASE_RENEW_SECONDS)
+        try:
+            renew_leases()
+        except Exception as e:
+            log(f"could not renew job leases: {e}")
+
+
 # ================================================================== compute jobs
 def run_job(cmd):
     task_id = cmd["task_id"]
+    while task_id in _jobs_cancel:   # an older copy of this unit is still shutting down
+        abandon(task_id)
+        time.sleep(1)
     cancel = threading.Event()
     _jobs_cancel[task_id] = cancel
     mode = SANDBOX
@@ -407,6 +476,9 @@ def run_job(cmd):
         else:
             code, out, reason = _run_job_light(task_id, work, runtime, entry, args, cores, ram_mb, disk_mb, minutes, cancel, part, parts)
 
+        if _abandoned(task_id):
+            log(f"job {task_id}: lease lost, stopped here")
+            return
         if cancel.is_set() and not reason:
             reason = "cancelled"
         # Pack everything the program wrote into output/ plus the run log
@@ -440,9 +512,9 @@ def run_job(cmd):
     except Exception as e:
         report_error(task_id, f"job failed on the device: {e}")
     finally:
-        _jobs_cancel.pop(task_id, None)
         win_sandbox.release(account)
         win_sandbox.rmtree(work)
+        _jobs_cancel.pop(task_id, None)   # last: a new copy waits for this before using the folder
 
 
 def _job_command(runtime, entry, args):
@@ -457,6 +529,8 @@ def _watch(task_id, proc_alive, kill, work, disk_mb, minutes, cancel, extra_size
     start, last_check = time.time(), 0
     while proc_alive():
         time.sleep(1)
+        if cancel.is_set():
+            kill(); return "cancelled"
         if time.time() - start > minutes * 60:
             kill(); return f"time limit of {minutes:g} min reached"
         if dir_size_mb(work) + extra_size() > disk_mb:
@@ -771,5 +845,5 @@ def _storage_task(t):
 
 def start_background():
     detect_sandbox()
-    for target in (capability_loop, workspace_watch_loop, storage_loop):
+    for target in (capability_loop, workspace_watch_loop, storage_loop, lease_loop):
         threading.Thread(target=target, daemon=True, name=target.__name__).start()

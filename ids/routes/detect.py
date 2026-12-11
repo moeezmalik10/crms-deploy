@@ -4,8 +4,8 @@ from ids.features import extract_features
 from ids.logger import log_intrusion
 from ids.sql_detector import detect_sql_injection
 from ids.xss_detector import detect_xss
-from ids.blacklist import is_blacklisted, blacklist_ip
-from ids.attack_counter import count_attacks
+from ids.blacklist import is_blacklisted
+from ids.rule_reasons import sql_reasons, xss_reasons
 from ids.settings import JWT_SECRET_KEY
 
 detect_bp = Blueprint("detect", __name__)
@@ -48,42 +48,37 @@ def detect():
 
     # SQL Injection Detection
     if detect_sql_injection(email) or detect_sql_injection(password):
-        log_intrusion(email, "SQL Injection Attempt", ip_address)
-
-        if count_attacks(ip_address) >= 3:
-            blacklist_ip(ip_address)
+        reasons = sql_reasons(email, password)
+        log_intrusion(email, "SQL Injection Attempt", ip_address, explanation=reasons)
 
         return jsonify({
             "prediction": "SQL Injection Attempt",
             "features": features,
-            "explanation": None,
+            "explanation": reasons,
         })
 
     # XSS Detection
     if detect_xss(email) or detect_xss(password):
-        log_intrusion(email, "XSS Attempt", ip_address)
-
-        if count_attacks(ip_address) >= 3:
-            blacklist_ip(ip_address)
+        reasons = xss_reasons(email, password)
+        log_intrusion(email, "XSS Attempt", ip_address, explanation=reasons)
 
         return jsonify({
             "prediction": "XSS Attempt",
             "features": features,
-            "explanation": None,
+            "explanation": reasons,
         })
 
     # AI IDS Detection
     prediction = predict_attack(features)
     # R2's "every alert shows the three features that most influenced the decision"
-    # (Component 9, Objective 6) - only computed for the ML branch; the rule-based branches
-    # above already name the specific pattern that matched, which is its own explanation.
+    # (Component 9, Objective 6). Rule-based branches above report which rule matched.
     explanation = explain(features) if prediction == ANOMALOUS_LABEL else None
 
     if prediction != "BENIGN":
         log_intrusion(email, prediction, ip_address, explanation=explanation)
 
-        if count_attacks(ip_address) >= 3:
-            blacklist_ip(ip_address)
+    # Nothing is blocked automatically: an admin reviews repeat offenders and decides
+    # (see /suggested-blocks and /block in routes/blacklist.py).
 
     return jsonify({
         "prediction": prediction,

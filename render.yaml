@@ -18,6 +18,8 @@ services:
         sync: false
       - key: JWT_SECRET_KEY
         sync: false
+      - key: POOL_MASTER_KEY
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_KEY

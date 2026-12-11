@@ -13,6 +13,7 @@ import os
 import secrets
 from functools import wraps
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from flask import g, jsonify, request
 
@@ -105,9 +106,12 @@ def task_belongs_to_caller(task):
 
 
 # ---------------- encryption ----------------
-def _master_key():
-    secret = os.environ.get("POOL_MASTER_KEY") or os.environ.get("JWT_SECRET_KEY") or ""
+def _derive(secret):
     return hashlib.sha256(("crms-pool:" + secret).encode()).digest()
+
+
+def _master_key():
+    return _derive(os.environ.get("POOL_MASTER_KEY") or os.environ.get("JWT_SECRET_KEY") or "")
 
 
 def new_file_key():
@@ -121,7 +125,12 @@ def wrap_key(file_key):
 
 def unwrap_key(wrapped):
     raw = base64.b64decode(wrapped)
-    return AESGCM(_master_key()).decrypt(raw[:12], raw[12:], b"crms-file-key")
+    try:
+        return AESGCM(_master_key()).decrypt(raw[:12], raw[12:], b"crms-file-key")
+    except InvalidTag:
+        # Files stored before POOL_MASTER_KEY was set were wrapped with the login secret.
+        old = _derive(os.environ.get("JWT_SECRET_KEY") or "")
+        return AESGCM(old).decrypt(raw[:12], raw[12:], b"crms-file-key")
 
 
 def encrypt_chunk(file_key, data, aad):

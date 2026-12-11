@@ -124,7 +124,10 @@ const downloadPDF = () => {
 const explanationSummary = (explanation) =>
   Array.isArray(explanation) && explanation.length > 0
     ? explanation
-        .map((e) => `${e.feature} (${e.contribution >= 0 ? "+" : ""}${e.contribution})`)
+        .map((e) =>
+          e.contribution == null
+            ? `${e.feature} in ${e.value}`
+            : `${e.feature} (${e.contribution >= 0 ? "+" : ""}${e.contribution})`)
         .join(", ")
     : "—";
 
@@ -228,12 +231,18 @@ const attackTypes = [
                   {log.explanation.map((e, i) => (
                     <li key={i}>
                       <span className="font-medium">{e.feature}</span>
-                      {": "}
-                      <span className={e.contribution >= 0 ? "text-red-600" : "text-gray-500"}>
-                        {e.contribution >= 0 ? "+" : ""}
-                        {e.contribution}
-                      </span>
-                      <span className="text-gray-400"> (value: {String(e.value)})</span>
+                      {e.contribution == null ? (
+                        <span className="text-gray-400"> (in {e.value})</span>
+                      ) : (
+                        <>
+                          {": "}
+                          <span className={e.contribution >= 0 ? "text-red-600" : "text-gray-500"}>
+                            {e.contribution >= 0 ? "+" : ""}
+                            {e.contribution}
+                          </span>
+                          <span className="text-gray-400"> (value: {String(e.value)})</span>
+                        </>
+                      )}
                     </li>
                   ))}
                 </ul>

@@ -115,6 +115,9 @@ class Node(db.Model):
     # Link for easier log auditing
     logs = db.relationship("TaskExecutionLog", backref="node", lazy=True)
 
+    # Set when a unit's lease runs out here: no new work until a heartbeat newer than this.
+    lease_lost_at = db.Column(db.DateTime(timezone=True))
+
     __table_args__ = (
         # A small epsilon absorbs float rounding, not real over-booking. Defined here (not only
         # in the Postgres migration) so SQLite test databases enforce it too - a constraint only
@@ -210,6 +213,9 @@ class TaskRequest(db.Model):
     # stale-"allocated" sweeps in app.tasks don't mistake "submitted a while ago" for
     # "stuck on this attempt" and bounce a freshly-requeued task straight back to pending.
     allocated_at = db.Column(db.DateTime(timezone=True))
+    # Job units only: the agent running the unit must keep pushing this forward, or the unit
+    # goes back to the queue (app.leases). NULL for sessions and for agents without leases.
+    lease_expires_at = db.Column(db.DateTime(timezone=True))
     assigned_pc = db.Column(db.String(100))
     link = db.Column(db.String(255))
     vm_username = db.Column(db.String(100))

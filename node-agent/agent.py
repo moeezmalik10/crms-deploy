@@ -448,7 +448,12 @@ def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2
 
         print(f"[agent.py] Starting VM '{vm_name}' for task '{task_name}' (task_id: {task_id})")
 
-        # 1. Boot the VM
+        # 1. Boot the VM from its clean snapshot, so the stored password is the one in force
+        #    even if an earlier session ended without restoring it
+        subprocess.run([
+            "powershell", "-Command",
+            f"Restore-VMSnapshot -VMName '{vm_name}' -Name 'CleanState' -Confirm:$false"
+        ])
         subprocess.run([
             "powershell", "-Command",
             f"Start-VM -Name '{vm_name}'"
@@ -468,6 +473,18 @@ def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2
         # 5. Start agent_server.py on VM via WinRM
         start_agent_server_on_vm(vm_ip, cfg)
 
+        # Give this session its own password. Restoring the snapshot afterwards undoes it.
+        session_password = pool.new_vm_password()
+        if not pool.set_vm_password(vm_ip, cfg["username"], cfg["password"], session_password):
+            reason = f"Could not set a new password on VM '{vm_name}', so the session was not started"
+            print(f"[agent.py] ERROR: {reason}")
+            with _state_lock:
+                _active_vms.pop(vm_name, None)
+            stop_http_server(http_proc, vm_name)
+            subprocess.run(["powershell", "-Command", f"Stop-VM -Name '{vm_name}' -Force"])
+            API.post(f"{BACKEND_BASE_URL}/agent/tasks/{task_id}/error", json={"reason": reason}, timeout=10)
+            return
+
         # 6. Build browser link
         host_ip     = get_ip()
         browser_url = f"http://{host_ip}:{cfg['http_port']}/index.html"
@@ -480,7 +497,7 @@ def start_vm_for_task(task_id, duration, mode, task_name=None, cores=1, ram_mb=2
             "hostname":  vm_name,
             "ip":        vm_ip,
             "username":  cfg["username"],
-            "password":  cfg["password"],
+            "password":  session_password,
             "port":      cfg["rdp_port"],
             "link":      browser_url,
         }
@@ -552,7 +569,7 @@ def command_polling_loop():
     while True:
         got_work = False
         try:
-            poll_url = f"{BACKEND_BASE_URL}/agent/tasks/poll/{NODE_NAME}"
+            poll_url = f"{BACKEND_BASE_URL}/agent/tasks/poll/{NODE_NAME}?lease=1"
             r    = API.get(poll_url, timeout=15)
             data = r.json()
             got_work = data.get("command") == "start"

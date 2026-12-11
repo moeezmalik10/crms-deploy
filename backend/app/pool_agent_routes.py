@@ -10,6 +10,7 @@ from flask import Blueprint, Response, g, jsonify, request
 
 from app import db
 from app.allocation_engine import allocate_task, log_event, refresh_ledger
+from app import leases
 from app.models import DeviceEnrollment, Node, PoolBlob, PoolChunk, PoolFile, PoolReplica, TaskRequest
 from app.pool_security import agent_auth, new_device_key, sha256_hex, client_public_ip
 
@@ -145,6 +146,18 @@ def job_result(task_id):
                 db.session.rollback()
                 print(f"[pool] could not place part {waiting.chunk_id} now: {e}")
     return jsonify({"status": task.status}), 200
+
+
+@pool_agent_bp.route("/agent/leases/renew", methods=["POST"])
+@agent_auth()
+def renew_leases():
+    err = _keyed_only()
+    if err: return err
+    ids = (request.get_json(silent=True) or {}).get("task_ids")
+    if not isinstance(ids, list) or len(ids) > 100 or not all(type(i) is int for i in ids):
+        return jsonify({"error": "task_ids must be a list of up to 100 numbers"}), 400
+    renewed, lost = leases.renew(g.node.id, ids)
+    return jsonify({"renewed": renewed, "lost": lost}), 200
 
 
 # ---------------------------------------------------------------- pooled storage

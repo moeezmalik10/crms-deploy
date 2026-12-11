@@ -56,7 +56,9 @@ def test_sql_injection_response_includes_features(monkeypatch):
     body = r.get_json()
     assert body["prediction"] == "SQL Injection Attempt"
     assert body["features"]["has_sql_pattern"] == 1
-    assert body["explanation"] is None  # a deterministic rule match, not the ML branch
+    assert 0 < len(body["explanation"]) <= 3
+    assert all(r["feature"].startswith("SQL rule:") and r["value"] == "email"
+               for r in body["explanation"])
 
 
 def test_xss_response_includes_features(monkeypatch):
@@ -68,7 +70,9 @@ def test_xss_response_includes_features(monkeypatch):
     body = r.get_json()
     assert body["prediction"] == "XSS Attempt"
     assert body["features"]["has_xss_pattern"] == 1
-    assert body["explanation"] is None  # a deterministic rule match, not the ML branch
+    assert 0 < len(body["explanation"]) <= 3
+    assert all(r["feature"].startswith("XSS rule:") and r["value"] == "email"
+               for r in body["explanation"])
 
 
 def test_realistic_benign_logins_are_not_flagged_by_the_model():

@@ -5,6 +5,7 @@ from app.allocation_engine import (
     allocate_task, fair_queue_order, stop_task, release_node_tasks, log_event,
     register_node_failure,
 )
+from app.leases import expire_leases
 
 METRICS_HISTORY_DAYS = 7
 
@@ -18,8 +19,8 @@ METRICS_HISTORY_DAYS = 7
 # Both tick intervals were cut instead (30s/15s -> 5s each): the two queries cleanup_system and
 # process_queue run are cheap, indexed, and over a handful of rows at this project's scale, so
 # five-second polling costs little; it cuts the worst case from 60+30+15=105s to 60+5+5=70s -
-# the honest number, not a claim of meeting "within 60s" outright, which isn't achievable without
-# touching the heartbeat threshold itself.
+# the honest number for work covered only by the node heartbeat (sessions, and agents without
+# leases). Job units on current agents hold a lease instead and are requeued sooner: app.leases.
 @scheduler.task('interval', id='process_queue', seconds=5)
 def process_queue():
     with scheduler.app.app_context():
@@ -77,6 +78,15 @@ def cleanup_system():
             task.allocated_at = None
             task.message = f"Re-queued after {was} timeout (agent did not respond)."
             print(f"Task {task.id} re-queued after allocation timeout.")
+
+        # Job units whose agent stopped renewing, even if the PC still sends heartbeats
+        try:
+            expired = expire_leases(now)
+            if expired:
+                print(f"{expired} job unit(s) re-queued after their lease expired.")
+        except Exception as e:
+            db.session.rollback()
+            print(f"Lease expiry error: {e}")
 
         # Fail tasks on 'Ghost Nodes' (Agent stopped heartbeating). 60s, deliberately unchanged -
         # see the latency-budget comment on process_queue above for why.

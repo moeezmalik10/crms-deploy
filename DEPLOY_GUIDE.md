@@ -169,7 +169,7 @@ crms-deploy\
 ✅ **Check:**
 - `CHECK_DEPLOY.bat cors` → **PASSED**.
 - Open the Vercel address and log in with `admin@uog.edu.pk` / `Admin@12345`. The **Machines** page opens.
-- Try `test' OR 1=1 --` as the email. You should see *Suspicious activity detected: SQL Injection Attempt*, and the attempt appears on the **IDS dashboard**. After 3 tries your IP gets blocked; unblock it on **Blocked IP** or in Supabase → Table Editor → `blacklisted_ips`.
+- Try `test' OR 1=1 --` as the email. You should see *Suspicious activity detected: SQL Injection Attempt*, and the attempt appears on the **IDS dashboard**. After 3 tries your IP appears under **Waiting for review** on **Blocked IP**; nothing is blocked until an admin presses Block. Unblock there or in Supabase → Table Editor → `blacklisted_ips`.
 
 ---
 

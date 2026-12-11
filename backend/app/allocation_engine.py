@@ -111,6 +111,12 @@ def clear_node_failure(node):
         node.consecutive_failures = 0
 
 
+def _heard_since_lost_lease():
+    """A PC that let a lease run out may be dead without having reached the heartbeat timeout
+    yet. Give it nothing until it sends a heartbeat again, or the unit could go straight back."""
+    return db.or_(Node.lease_lost_at.is_(None), Node.last_heartbeat > Node.lease_lost_at)
+
+
 def _not_quarantined():
     """Node.quarantined_until is NULL, or its cooldown has already passed."""
     now = datetime.now(timezone.utc)
@@ -194,7 +200,8 @@ def lock_online_nodes():
     return Node.query.filter(
         Node.status == 'online',
         Node.last_heartbeat > timeout_limit,
-        _not_quarantined()
+        _not_quarantined(),
+        _heard_since_lost_lease()
     ).order_by(Node.id).with_for_update(of=Node).all()
 
 
@@ -601,6 +608,22 @@ def stop_task(task_id, reason="Requested"):
     return {"status": "stopped", "task_id": task.id}
 
 
+def requeue_task(t, node, reason):
+    """Put a task back in the queue as if it had never been placed."""
+    log_event(t.id, node.id, "pending", f"Re-queued: {reason} ({node.name})")
+    t.status = "pending"
+    t.assigned_node_id = None
+    t.assigned_pc = None
+    t.allocated_at = None
+    t.lease_expires_at = None
+    t.start_time = None
+    t.expiry_time = None
+    t.exit_code = None
+    t.output_tail = None
+    t.result_blob_id = None
+    t.message = f"Re-queued: {reason}"
+
+
 def release_node_tasks(node, reason):
     """A node left or stopped answering. Session requests it had not started yet go back to
     the queue so another PC / device can take them. Pool-job work (mode == "job") is stateless
@@ -622,17 +645,7 @@ def release_node_tasks(node, reason):
     for t in tasks:
         resumable = t.mode == "job" or t.status in ("allocated", "starting")
         if resumable:
-            log_event(t.id, node.id, "pending", f"Re-queued: {reason} ({node.name})")
-            t.status = "pending"
-            t.assigned_node_id = None
-            t.assigned_pc = None
-            t.allocated_at = None
-            t.start_time = None
-            t.expiry_time = None
-            t.exit_code = None
-            t.output_tail = None
-            t.result_blob_id = None
-            t.message = f"Re-queued: {reason}"
+            requeue_task(t, node, reason)
             requeued += 1
         else:
             t.status = "failed"

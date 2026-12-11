@@ -40,7 +40,7 @@ remotely through **sandboxes**. Nobody gets another student's desktop or files.
    ```
 2. Wait until Render and Vercel are ready. The backend adds the new database columns and tables by itself.
 3. Do **not** change `JWT_SECRET_KEY` on Render after files are stored in the pool (it also protects the storage keys).
-   To keep them independent, add an environment variable `POOL_MASTER_KEY` (any long random text) **before** storing files.
+   To keep them independent, add an environment variable `POOL_MASTER_KEY` (any long random text). Files stored earlier still open as long as `JWT_SECRET_KEY` stays the same; files stored afterwards depend only on `POOL_MASTER_KEY`, so never change or lose it.
 
 ## Set up a contributor PC (e.g. MOEEZ)
 
