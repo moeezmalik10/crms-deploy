@@ -1,3 +1,4 @@
+import os
 from flask import Blueprint, request, jsonify, current_app
 from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -28,18 +29,45 @@ def health_ids():
     actually answers - never shows a secret. See ids/app.py's /health/supabase for the
     same idea on the IDS side."""
     ids_base = current_app.config.get("IDS_BASE")
+    mode = {"fail_mode": _fail_mode(), "logins_not_screened": _screening["skipped"],
+            "last_not_screened_at": _screening["last_skipped_at"]}
     if not ids_base:
-        return jsonify({"result": "FAIL: IDS_BASE is empty on crms-backend - logins are not screened"}), 200
+        return jsonify({"result": "FAIL: IDS_BASE is empty on crms-backend - logins are not screened", **mode}), 200
     try:
         r = requests.get(f"{ids_base}/health", timeout=4)
         return jsonify({
+            **mode,
             "ids_base": ids_base,
             "ids_health_status": r.status_code,
             "result": "OK: crms-backend can reach the IDS" if r.status_code == 200
                        else f"FAIL: IDS answered HTTP {r.status_code}",
         })
     except Exception as e:
-        return jsonify({"ids_base": ids_base, "result": f"FAIL: cannot reach {ids_base} ({type(e).__name__}: {e})"})
+        return jsonify({**mode, "ids_base": ids_base, "result": f"FAIL: cannot reach {ids_base} ({type(e).__name__}: {e})"})
+
+
+# What happens to a login when the IDS cannot be reached (it sleeps on a free Render plan).
+#   open   (default): the login goes ahead without screening; each skip is counted and logged
+#   closed: the login is refused with 503 until the IDS answers - safer, but every login fails
+#           for the minute or so it takes the IDS to wake up
+# Set IDS_FAIL_MODE=closed on crms-backend to choose the second.
+_screening = {"skipped": 0, "last_skipped_at": None}
+
+
+class ScreeningUnavailable(Exception):
+    pass
+
+
+def _fail_mode():
+    return "closed" if (os.environ.get("IDS_FAIL_MODE") or "").strip().lower() == "closed" else "open"
+
+
+def _screening_failed(why):
+    _screening["skipped"] += 1
+    _screening["last_skipped_at"] = datetime.utcnow().isoformat() + "Z"
+    print(f"WARNING: login not screened, IDS unavailable ({why}); mode={_fail_mode()}")
+    if _fail_mode() == "closed":
+        raise ScreeningUnavailable(why)
 
 
 def _ids_block_reason(email, password):
@@ -61,8 +89,11 @@ def _ids_block_reason(email, password):
             },
             timeout=4,
         )
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
         prediction = (resp.json() or {}).get("prediction", "BENIGN")
-    except Exception:
+    except Exception as e:
+        _screening_failed(type(e).__name__)
         return None
     if prediction and prediction != "BENIGN":
         return prediction
@@ -79,7 +110,10 @@ def login():
     email = data.get("email")
     password = data.get("password")
 
-    block_reason = _ids_block_reason(email, password)
+    try:
+        block_reason = _ids_block_reason(email, password)
+    except ScreeningUnavailable:
+        return jsonify({"error": "The security check is not available right now. Try again in a minute."}), 503
     if block_reason:
         return jsonify({"error": f"Suspicious activity detected: {block_reason}"}), 403
 

@@ -28,6 +28,9 @@ services:
         sync: false
       - key: IDS_BASE
         sync: false
+      # open (default): logins go ahead if the IDS is asleep; closed: they are refused until it answers
+      - key: IDS_FAIL_MODE
+        value: open
 
   - type: web
     name: crms-ids
