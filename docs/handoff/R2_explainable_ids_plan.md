@@ -569,3 +569,15 @@ suite - needs the 29MB CSIC dataset, which isn't in CI, same precedent as
 `backend/tests/load/`/`backend/tests/real_exec/`). Re-run it with
 `venv\Scripts\python.exe training\train_model.py` from `ids/` after any change to the trainable
 feature functions, to get a fresh, real F1 number rather than trusting a stale one.
+
+### 2g. Retraining attempt for F1 0.90 (2026-12-11) - not shipped, and why
+
+Cross-validated model settings and probability thresholds (see `training/analyze_f1_ceiling.py`)
+all land at F1 0.875-0.880; the shipped configuration is already the best of them. The cause is in
+the data, not the settings: 568 of the 601 attack events the model misses are the first or second
+attempt of a burst, where `login_attempts_per_minute` is still 1 or 2 and the event looks like a
+normal login. Whole bursts are caught (brute force 100%, takeover 98.6%), but 72.8% of benign
+quick-retry bursts also raise an alert. No honest feature can fix the first attempt, because
+nothing has happened yet. Reaching 0.90 on this per-event test would need an easier simulator or
+a different metric, so no model was swapped. Decision for the team and supervisor: report an
+alert-level (per burst) result next to the per-event F1, or relabel the early attempts of a burst.
